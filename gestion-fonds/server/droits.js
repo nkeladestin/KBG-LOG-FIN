@@ -46,6 +46,10 @@ const ANCIENS_DROITS = {
 };
 const traduireDroits = (liste) => [...new Set(liste.flatMap((p) => ANCIENS_DROITS[p] || [p]))];
 const CLES_RESPONSABLE = CLES.filter((c) => !CENTRALES.includes(c));
+/** Tout ce qui touche à l'argent (banque, caisse, états et prévisions de trésorerie) : jamais pour un gestionnaire. */
+const GROUPES_ARGENT = ['Banque', 'Caisse', 'Pilotage'];
+const ARGENT = PERMISSIONS.filter((p) => GROUPES_ARGENT.includes(p.groupe)).map((p) => p.cle);
+const CLES_GESTIONNAIRE = CLES_RESPONSABLE.filter((c) => !ARGENT.includes(c));
 
 const ROLES_DEFAUT = [
   { _id: 'admin', nom: 'Administrateur', description: 'Tous les droits (rôle protégé)', permissions: CLES, systeme: true },
@@ -90,10 +94,10 @@ function createDroits(store) {
     if (Array.isArray(u.permissionsPerso || u.permissions)) {
       const liste = traduireDroits(u.permissionsPerso || u.permissions);
       // Les droits d'administration centrale ne vont jamais à un compte non administrateur (même sans agence).
-      return CLES.filter((c) => liste.includes(c) && !CENTRALES.includes(c));
+      return CLES.filter((c) => liste.includes(c) && !CENTRALES.includes(c) && (u.role !== 'gestionnaire' || !ARGENT.includes(c)));
     }
     const r = await permissionsDe(u.role);
-    return r.filter((c) => !CENTRALES.includes(c));
+    return r.filter((c) => !CENTRALES.includes(c) && (u.role !== 'gestionnaire' || !ARGENT.includes(c)));
   }
 
   async function permissionsDe(roleId) {
@@ -105,4 +109,4 @@ function createDroits(store) {
   return { initialiser, permissionsDe, permissionsUtilisateur };
 }
 
-module.exports = { traduireDroits, PERMISSIONS, CLES, CLES_RESPONSABLE, CENTRALES, ROLES_DEFAUT, createDroits };
+module.exports = { traduireDroits, PERMISSIONS, CLES, CLES_RESPONSABLE, CLES_GESTIONNAIRE, ARGENT, CENTRALES, ROLES_DEFAUT, createDroits };

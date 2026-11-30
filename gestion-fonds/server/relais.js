@@ -160,7 +160,10 @@ function creerRelaisServeur({ store, auth }) {
 
   /** Ce que le poste peut lire. */
   const droitsDe = (user) => traduireDroits(user.permissionsPerso || user.permissions || []);
+  const ARGENT_COLS = new Set(['comptes', 'operations', 'ordres', 'bons', 'clotures', 'pv', 'previsions']);
+  const sansArgent = (ctx) => !!(ctx.user && ctx.user.role === 'gestionnaire');
   function filtreLecture(col, agence, ctx = {}) {
+    if (sansArgent(ctx) && ARGENT_COLS.has(col)) return { _id: '__aucun__' };
     if (!agence && ctx.restreint) {
       if (col === 'utilisateurs') return { _id: ctx.user._id };
       if (col === 'corbeille') return droitsDe(ctx.user).includes('donnees.supprimer') ? {} : { _id: '__aucun__' };
@@ -172,7 +175,8 @@ function creerRelaisServeur({ store, auth }) {
     if (col === 'utilisateurs') return { agenceId: agence };
     return { _id: '__aucun__' };
   }
-  const nettoyer = (col, d, agence) => {
+  const nettoyer = (col, d, agence, ctx = {}) => {
+    if (col === 'agences' && sansArgent(ctx)) { const { soldeInitialCaisse, ...r } = d; return r; } // eslint-disable-line no-unused-vars
     if (col !== 'utilisateurs' || !agence) return d;
     const { mdpAdmin, ...reste } = d; // eslint-disable-line no-unused-vars
     return reste;
@@ -185,6 +189,7 @@ function creerRelaisServeur({ store, auth }) {
   /** Ce que le poste peut écrire (un responsable : uniquement son agence, jamais les données communes). */
   function peutEcrire(col, doc, existant, ctx) {
     const { agence, user } = ctx;
+    if (sansArgent(ctx) && ARGENT_COLS.has(col)) return false;
     if (!agence && !ctx.restreint) return true;
     if (!agence) {
       // Gestionnaire « toutes agences »
@@ -214,7 +219,7 @@ function creerRelaisServeur({ store, auth }) {
     let docs = await mongo(col).find(f).toArray();
     if (parAgence) docs = docs.filter((d) => corbeilleDeLAgence(d, ctx.agence));
     if (q.get('idsSeuls')) return { ids: docs.map((d) => d._id) };
-    return { docs: docs.map((d) => nettoyer(col, d, ctx.agence)) };
+    return { docs: docs.map((d) => nettoyer(col, d, ctx.agence, ctx)) };
   }
 
   async function ecrire(ctx, corps) {

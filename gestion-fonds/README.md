@@ -200,6 +200,9 @@ Menu Administration → **Sauvegarde et réinitialisation** (ou bouton rouge « 
   **Gestionnaire** (n'est pas responsable d'agence, surtout pour le stock) : rattaché à une agence ou à « toutes les agences », il ne fait
   que ce que l'administrateur coche — y compris, si l'administrateur le veut, modifier ou supprimer des saisies. Il n'a jamais accès aux
   comptes utilisateurs, aux agences, aux paramètres ni à la réinitialisation.
+  Il ne voit **jamais rien de ce qui concerne l'argent** (banque, caisse, contrôles de caisse, états et prévisions de trésorerie) :
+  son tableau de bord ne montre que le stock (articles en stock, réapprovisionnements, bons en cours, livraisons non signées,
+  prêts en retard, derniers mouvements), et son ordinateur ne reçoit aucune donnée financière.
 - Pour chaque responsable, l'administrateur coche ce qu'il peut faire (banque, caisse, contrôles, états, prévisions, stock…), avec des modèles prêts à l'emploi (gestion complète, banque, caisse, stock, consultation seule). Les droits s'appliquent immédiatement sur tous ses appareils.
 - Après la création, un récapitulatif (adresse, identifiant, mot de passe) est prêt à être copié et transmis.
 - Suspendre / réactiver en un clic ; mot de passe consultable par l'administrateur ; suppression avec conservation de l'historique.

@@ -29,13 +29,13 @@ const { MongoStore, MemoryStore } = require('./db');
 const { createServices, ErreurMetier } = require('./services');
 const { createReports } = require('./reports');
 const { createAuth, verifier: verifierMdp } = require('./auth');
-const { createDroits, PERMISSIONS, CLES, CLES_RESPONSABLE, CENTRALES } = require('./droits');
+const { createDroits, PERMISSIONS, CLES, CLES_RESPONSABLE, CLES_GESTIONNAIRE, ARGENT, CENTRALES } = require('./droits');
 const miseAJour = require('./miseajour');
 const { dansAgence, vueAgence, migrerAgences } = require('./agences');
 const { createCommandes } = require('./commandes');
 const { createAdmin } = require('./admin');
 
-const VERSION = '2026.11.30-23'; // à chaque livraison : le PC compare avec le serveur en ligne
+const VERSION = '2026.11.30-24'; // à chaque livraison : le PC compare avec le serveur en ligne
 const PORT = Number(process.env.PORT || 3000);
 // Sur un hébergeur (Render, Railway…), le mode cloud est utilisé par défaut.
 const MODE = (process.env.DB_MODE || (process.env.RENDER || process.env.RAILWAY_ENVIRONMENT ? 'cloud' : 'double')).toLowerCase(); // double | cloud | memory
@@ -384,7 +384,9 @@ async function demarrer() {
   r('GET', '/api/agences', null, async ({ user }) => {
     const ags = await store.col('agences').find({}, { sort: { nom: 1 } });
     // Un compte rattaché à une agence ne voit des autres agences que leur nom (pour les transferts).
-    return ags.map((g) => (!user.agenceId || g._id === user.agenceId ? g : { _id: g._id, code: g.code, nom: g.nom, ville: g.ville, actif: g.actif }));
+    const resume = (g) => ({ _id: g._id, code: g.code, nom: g.nom, ville: g.ville, actif: g.actif });
+    if (user.role === 'gestionnaire') return ags.map(resume); // pas de solde initial de caisse
+    return ags.map((g) => (!user.agenceId || g._id === user.agenceId ? g : resume(g)));
   });
   const lireAgence = async (body, id) => {
     const doc = {
@@ -499,7 +501,9 @@ async function demarrer() {
   r('GET', '/api/parametres', null, () => svc.getParametres());
   r('PUT', '/api/parametres', 'parametres.gerer', ({ user, body }) => { exigerSiege(user); return svc.setParametres(user, body); });
 
-  r('GET', '/api/comptes', null, () => svc.listeComptes());
+  // Un gestionnaire ne voit rien de ce qui concerne l'argent (comptes, soldes, trésorerie).
+  const sansArgent = (user) => user.role === 'gestionnaire';
+  r('GET', '/api/comptes', null, ({ user }) => (sansArgent(user) ? [] : svc.listeComptes()));
   r('POST', '/api/comptes', 'comptes.gerer', ({ user, body }) => svc.enregistrerCompte(user, body));
   r('PUT', '/api/comptes/:id', 'comptes.gerer', ({ user, body, p }) => svc.enregistrerCompte(user, body, p.id));
 
@@ -570,7 +574,7 @@ async function demarrer() {
   r('GET', '/api/etats/livre-caisse', ['etats.voir', 'caisse.voir'], ({ q }) => { const { debut, fin } = periode(q, svc); return rep.livreCaisse(debut, fin); });
   r('GET', '/api/etats/tresorerie', 'etats.voir', ({ q }) => { const { debut, fin } = periode(q, svc); return rep.tresorerie(debut, fin); });
   r('GET', '/api/etats/rapport', 'etats.voir', ({ q }) => { const { debut, fin } = periode(q, svc); return rep.rapport(debut, fin); });
-  r('GET', '/api/tableau-de-bord', null, () => rep.tableauDeBord());
+  r('GET', '/api/tableau-de-bord', null, ({ user }) => { if (sansArgent(user)) throw new ErreurMetier("La trésorerie n'est pas accessible à un gestionnaire.", 403); return rep.tableauDeBord(); });
 
   /* ---------------------------------------------- Double stockage */
   // Le PC vérifie que le serveur en ligne (Render) a la même version que lui.
@@ -767,8 +771,8 @@ async function demarrer() {
     if (type === 'gestionnaire') {
       agenceId = agenceId && agenceId !== 'toutes' ? await agenceValide(agenceId) : '';
       let perms = Array.isArray(body.permissions) ? body.permissions : existant ? await droits.permissionsUtilisateur(existant) : [];
-      perms = CLES_RESPONSABLE.filter((c) => perms.includes(c));
-      if (!perms.length) throw new ErreurMetier('Cochez au moins une permission pour ce gestionnaire.');
+      perms = CLES_GESTIONNAIRE.filter((c) => perms.includes(c)); // jamais l'argent (banque, caisse, trésorerie)
+      if (!perms.length) throw new ErreurMetier('Cochez au moins une permission pour ce gestionnaire (stock…).');
       return { role: 'gestionnaire', agenceId, permissions: perms };
     }
     if (!agenceId || agenceId === 'toutes') {
@@ -791,7 +795,7 @@ async function demarrer() {
     const us = await donnees.col('utilisateurs').find({ supprime: { $ne: true } }, { sort: { nom: 1 } });
     return Promise.all(us.map(async (u) => ({ ...sansSecret(u), type: typeDe(u), permissionsEffectives: await droits.permissionsUtilisateur(u) })));
   });
-  r('GET', '/api/permissions/responsable', null, async () => PERMISSIONS.filter((x) => CLES_RESPONSABLE.includes(x.cle)));
+  r('GET', '/api/permissions/responsable', null, async () => PERMISSIONS.filter((x) => CLES_RESPONSABLE.includes(x.cle)).map((x) => ({ ...x, argent: ARGENT.includes(x.cle) })));
   r('POST', '/api/utilisateurs', 'utilisateurs.gerer', async ({ user, body }) => {
     exigerSiege(user);
     const identifiant = String(body.identifiant || '').normalize('NFD').replace(/[̀-ͯ]/g, '').replace(/\s+/g, '').toLowerCase();

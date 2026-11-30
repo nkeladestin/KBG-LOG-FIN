@@ -17,8 +17,36 @@ function exigerComptes() {
 }
 
 /* ======================================================= Tableau de bord */
+/** Comptes sans accès à l'argent (gestionnaires) : tableau de bord limité au stock. */
+const sansArgent = () => !!(S.me && S.me.role === 'gestionnaire');
+async function tableauStock() {
+  if (!peut('stock.voir')) return `${tete('Tableau de bord', '')}<div class="card"><p class="empty">Aucun accès au stock n'est coché pour votre compte : voyez l'administrateur.</p></div>`;
+  await chargerRefStock();
+  const [sit, al, bons, mv] = await Promise.all([api('GET', '/api/stock/situation'), api('GET', '/api/stock/alertes').catch(() => null),
+    api('GET', '/api/stock/bons?etat=ouverts').catch(() => []), api('GET', '/api/stock/mouvements').catch(() => ({ mouvements: [] }))]);
+  const enStock = sit.filter((l) => l.stock > 0);
+  const derniers = (mv.mouvements || []).slice().sort((x, y) => (y.creeLe || '').localeCompare(x.creeLe || '')).slice(0, 10);
+  const nPrets = al && al.pretsEnRetard ? al.pretsEnRetard.length : 0;
+  return `${tete('Tableau de bord', `Stock – situation au ${new Date().toLocaleDateString('fr-FR', { dateStyle: 'full' })}`,
+    `<span class="actions"><button class="btn primary" data-perm="stock.entrees" data-action="cmd-entree">+ Entrée en stock</button><button class="btn" data-perm="stock.sorties" data-action="cmd-sortie">Sortie hors bon</button><a class="btn" href="#/stock" style="text-decoration:none">Situation du stock</a></span>`)}
+  ${banniereAlertes(al)}
+  <div class="kpis">
+    <div class="kpi main"><div class="lbl">Articles en stock</div><div class="val">${enStock.length}</div><div class="sub">sur ${sit.length} suivi(s)</div></div>
+    <div class="kpi"><div class="lbl">À réapprovisionner</div><div class="val ${al && al.reappro.length ? 'neg' : ''}">${al ? al.reappro.length : '—'}</div><div class="sub">stock &lt; reste à livrer</div></div>
+    <div class="kpi"><div class="lbl">Sous le minimum</div><div class="val">${al ? al.seuil.length : '—'}</div><div class="sub">seuil d'alerte</div></div>
+    <div class="kpi"><div class="lbl">Bons de commande en cours</div><div class="val">${bons.length}</div><div class="sub"><a href="#/bons-commande">voir les bons</a></div></div>
+    <div class="kpi"><div class="lbl">Livraisons non signées</div><div class="val">${al ? al.nonSignes : '—'}</div><div class="sub">${al && al.nonSignesAnciens ? `${al.nonSignesAnciens} de plus de 3 jours` : '&nbsp;'}</div></div>
+    <div class="kpi"><div class="lbl">Prêts en retard</div><div class="val ${nPrets ? 'neg' : ''}">${nPrets}</div><div class="sub"><a href="#/sorties-stock?statut=prets">prêts non rendus</a></div></div>
+  </div>
+  <div class="card"><div class="card-head"><h2>Derniers mouvements de stock</h2></div>
+    <div class="table-wrap"><table class="data"><thead><tr><th>Date</th><th>N°</th><th>Type</th><th>Objet</th><th>Articles</th></tr></thead><tbody>
+    ${derniers.map((m) => `<tr class="${m.annulePar ? 'strike' : ''}"><td class="nowrap">${fd(m.date)}</td><td class="nowrap">${esc(m.numero)}</td><td><span class="badge ${BADGE_MVT[m.type] || ''}">${esc(CM.ref.typesMouvement[m.type] || m.type)}</span></td><td>${objetMouvement(m)}</td>
+      <td><small>${(m.lignes || []).map((l) => `${nq(Math.abs(l.quantite))} ${esc(l.designation)}`).join('<br>')}</small></td></tr>`).join('') || vide(5, 'Aucun mouvement de stock.')}
+    </tbody></table></div></div>`;
+}
 PAGES.tableau = {
   async render() {
+    if (sansArgent()) return tableauStock();
     const [d, alertesStock] = await Promise.all([api('GET', '/api/tableau-de-bord'), peut('stock.voir') ? api('GET', '/api/stock/alertes').catch(() => null) : null]);
     return `${tete('Tableau de bord', `Situation au ${new Date().toLocaleDateString('fr-FR', { dateStyle: 'full' })}`,
       `<span class="actions"><button class="btn primary" data-perm="banque.saisir" data-action="op-entree">+ Entrée d'argent</button><button class="btn" data-perm="banque.saisir" data-action="op-virement">Virement fournisseur</button><button class="btn" data-perm="banque.saisir" data-action="op-transfert">Transfert en caisse</button><button class="btn" data-perm="caisse.saisir" data-action="bon-nouveau" data-type="sortie">Bon de sortie caisse</button></span>`)}
@@ -660,12 +688,13 @@ ACTIONS['user-edit'] = (ds) => {
       <div class="perm-grille">${groupes.map((g) => `<fieldset class="fieldset"><legend>${g} <button type="button" class="link" data-tout="${g}" style="font-size:12px;margin-left:6px">tout</button></legend>
         ${pg.perms.filter((p) => p.groupe === g).map((p) => `<label class="check"><input type="checkbox" name="perm" value="${p.cle}" data-groupe="${g}" ${u.permissionsEffectives.includes(p.cle) ? 'checked' : ''}> ${esc(p.libelle)}</label>`).join('')}
       </fieldset>`).join('')}</div>
+      <p class="muted" id="aide-argent" style="font-size:12px;margin:8px 0 0" hidden>Un gestionnaire ne voit jamais ce qui concerne l'argent (banque, caisse, trésorerie) : son tableau de bord ne montre que le stock.</p>
       <p class="muted" style="font-size:12px;margin:8px 0 0">Les droits prennent effet immédiatement, sur tous ses appareils. Les données des autres agences lui restent toujours invisibles.</p>
     </fieldset>
     ${piedForm(ds.id ? 'Enregistrer' : "Créer l'accès")}</form>`, (b) => {
     const cases = () => $$('input[name=perm]', b);
     // « Gestion complète » = tout sauf les droits de correction (modifier / supprimer des saisies), à cocher exprès.
-    const appliquer = (liste) => cases().forEach((c) => { c.checked = liste === null ? !c.value.startsWith('donnees.') : liste.includes(c.value); });
+    const appliquer = (liste) => cases().forEach((c) => { c.checked = !c.closest('fieldset[hidden]') && (liste === null ? !c.value.startsWith('donnees.') : liste.includes(c.value)); });
     if (!ds.id) appliquer(u.type === 'gestionnaire' ? MODELES_DROITS.stock.perms : null);
     $$('[data-modele]', b).forEach((x) => x.addEventListener('click', () => appliquer(x.dataset.modele === 'aucun' ? [] : MODELES_DROITS[x.dataset.modele].perms)));
     $$('[data-tout]', b).forEach((x) => x.addEventListener('click', () => {
@@ -680,6 +709,15 @@ ACTIONS['user-edit'] = (ds) => {
         ? "N'est pas responsable d'agence : travaille sur une agence ou sur toutes, avec seulement ce que vous cochez (dont, si vous le voulez, modifier ou supprimer des saisies)."
         : 'Le responsable ne voit que son agence et ne fait que ce qui est coché.';
       $('#titre-perms', b).textContent = t === 'gestionnaire' ? 'Ce que ce gestionnaire peut faire' : 'Ce que ce responsable peut faire dans son agence';
+      // Gestionnaire : ni banque, ni caisse, ni trésorerie (groupes masqués et décochés).
+      const argent = new Set(pg.perms.filter((p) => p.argent).map((p) => p.groupe));
+      $$('#bloc-perms .perm-grille > fieldset', b).forEach((fs) => {
+        const g = fs.querySelector('input[name=perm]') && fs.querySelector('input[name=perm]').dataset.groupe;
+        const cache = t === 'gestionnaire' && argent.has(g);
+        fs.hidden = cache; if (cache) $$('input[name=perm]', fs).forEach((c) => { c.checked = false; });
+      });
+      $$('[data-modele]', b).forEach((x) => { const m = MODELES_DROITS[x.dataset.modele]; x.hidden = t === 'gestionnaire' && !!m && (m.perms === null || m.perms.some((c) => (pg.perms.find((p) => p.cle === c) || {}).argent)); });
+      $('#aide-argent', b).hidden = t !== 'gestionnaire';
     };
     $('[name=type]', b).addEventListener('change', majType); majType();
     $('#gen-mdp', b).addEventListener('click', () => { $('#mdp-prov', b).value = motDePasseProvisoire(); });
