@@ -28,6 +28,8 @@ const PERMISSIONS = [
   { cle: 'stock.corriger', groupe: 'Stock', libelle: "Annuler une livraison ou une entrée, ajustements d'inventaire" },
   { cle: 'stock.etats', groupe: 'Stock', libelle: 'Rapports de stock, consolidations et fiches de stock' },
   { cle: 'stock.referentiel', groupe: 'Stock', libelle: 'Gérer les régions, unités, articles et types de bons' },
+  { cle: 'donnees.modifier', groupe: 'Corrections', libelle: "Modifier des saisies déjà enregistrées (opérations, bons, livraisons, entrées, sorties…) – pouvoir de l'administrateur" },
+  { cle: 'donnees.supprimer', groupe: 'Corrections', libelle: "Supprimer des saisies (elles vont dans la corbeille, d'où il peut les restaurer) – pouvoir de l'administrateur" },
   { cle: 'parametres.gerer', groupe: 'Administration', libelle: 'Modifier l\'entête et les paramètres' },
   { cle: 'agences.gerer', groupe: 'Administration', libelle: 'Créer et modifier les agences' },
   { cle: 'utilisateurs.gerer', groupe: 'Administration', libelle: 'Gérer les utilisateurs et les rôles' },
@@ -87,10 +89,11 @@ function createDroits(store) {
     if (!u || u.role === 'admin') return CLES.slice();
     if (Array.isArray(u.permissionsPerso || u.permissions)) {
       const liste = traduireDroits(u.permissionsPerso || u.permissions);
-      return CLES.filter((c) => liste.includes(c) && (!u.agenceId || !CENTRALES.includes(c)));
+      // Les droits d'administration centrale ne vont jamais à un compte non administrateur (même sans agence).
+      return CLES.filter((c) => liste.includes(c) && !CENTRALES.includes(c));
     }
     const r = await permissionsDe(u.role);
-    return u.agenceId ? r.filter((c) => !CENTRALES.includes(c)) : r;
+    return r.filter((c) => !CENTRALES.includes(c));
   }
 
   async function permissionsDe(roleId) {

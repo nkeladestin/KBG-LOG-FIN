@@ -15,7 +15,7 @@ const { traduireDroits } = require('./droits');
 const REFERENTIEL = new Set(['cmd_regions', 'cmd_unites', 'cmd_articles', 'cmd_types']);
 const CONNUES = new Set(COLLECTIONS);
 
-const GLOBALES = new Set(['parametres', 'fournisseurs', 'roles', 'agences', 'cmd_regions', 'cmd_unites', 'cmd_articles', 'cmd_types']);
+const GLOBALES = new Set(['parametres', 'fournisseurs', 'roles', 'agences', 'cmd_regions', 'cmd_unites', 'cmd_articles', 'cmd_types', 'cmd_natures', 'cmd_statuts_sortie']);
 
 /* ===================================================== Côté ordinateur */
 class ErreurRelais extends Error {
@@ -153,12 +153,21 @@ function creerRelaisServeur({ store, auth }) {
     const r = await auth.lireJetonPoste(h.slice(6).trim());
     if (!r) return null;
     const u = r.user;
-    return { user: u, poste: r.poste, suspendu: !!r.suspendu, agence: u.role === 'admin' ? null : (u.agenceId || SIEGE) };
+    // Gestionnaire « toutes agences » : voit toutes les agences mais reste restreint (jamais les comptes, rôles, paramètres…).
+    const central = u.role === 'admin' || (u.role === 'gestionnaire' && !u.agenceId);
+    return { user: u, poste: r.poste, suspendu: !!r.suspendu, agence: central ? null : (u.agenceId || SIEGE), restreint: u.role !== 'admin' };
   }
 
   /** Ce que le poste peut lire. */
-  function filtreLecture(col, agence) {
+  const droitsDe = (user) => traduireDroits(user.permissionsPerso || user.permissions || []);
+  function filtreLecture(col, agence, ctx = {}) {
+    if (!agence && ctx.restreint) {
+      if (col === 'utilisateurs') return { _id: ctx.user._id };
+      if (col === 'corbeille') return droitsDe(ctx.user).includes('donnees.supprimer') ? {} : { _id: '__aucun__' };
+      return {};
+    }
     if (!agence || GLOBALES.has(col)) return {};
+    if (col === 'corbeille') return droitsDe(ctx.user || {}).includes('donnees.supprimer') ? {} : { _id: '__aucun__' }; // puis filtré par agence (corbeilleDeLAgence)
     if (PAR_AGENCE.has(col)) return agence === SIEGE ? { $or: [{ agenceId: agence }, { agenceId: { $exists: false } }] } : { agenceId: agence };
     if (col === 'utilisateurs') return { agenceId: agence };
     return { _id: '__aucun__' };
@@ -168,6 +177,7 @@ function creerRelaisServeur({ store, auth }) {
     const { mdpAdmin, ...reste } = d; // eslint-disable-line no-unused-vars
     return reste;
   };
+  const corbeilleDeLAgence = (c, agence) => (c.docs || []).every((e) => !e || !e.doc || e.doc.agenceId === undefined || memeAgence(e.doc, agence));
   const memeAgence = (d, agence) => d.agenceId === agence || (agence === SIEGE && !d.agenceId);
   const memesDroits = (a, b) => a.role === b.role && (a.agenceId || '') === (b.agenceId || '') && JSON.stringify(a.permissions || null) === JSON.stringify(b.permissions || null)
     && (a.actif !== false) === (b.actif !== false) && !!a.supprime === !!b.supprime && a.identifiant === b.identifiant;
@@ -175,8 +185,15 @@ function creerRelaisServeur({ store, auth }) {
   /** Ce que le poste peut écrire (un responsable : uniquement son agence, jamais les données communes). */
   function peutEcrire(col, doc, existant, ctx) {
     const { agence, user } = ctx;
-    if (!agence) return true;
-    if (PAR_AGENCE.has(col)) return (!doc || memeAgence(doc, agence)) && (!existant || memeAgence(existant, agence));
+    if (!agence && !ctx.restreint) return true;
+    if (!agence) {
+      // Gestionnaire « toutes agences »
+      if (PAR_AGENCE.has(col)) return true;
+      if (col === 'corbeille') return droitsDe(user).includes('donnees.supprimer');
+      if (col === 'fournisseurs') return droitsDe(user).includes('fournisseurs.gerer');
+    } else if (PAR_AGENCE.has(col)) return (!doc || memeAgence(doc, agence)) && (!existant || memeAgence(existant, agence));
+    // Corbeille d'un utilisateur d'agence ayant le droit de suppression : seulement des éléments de son agence (ou communs).
+    if (col === 'corbeille') return droitsDe(user).includes('donnees.supprimer') && (!doc || corbeilleDeLAgence(doc, agence)) && (!existant || corbeilleDeLAgence(existant, agence));
     if (col === 'utilisateurs') return !!(doc && existant && doc._id === user._id && memesDroits(doc, existant)); // sa propre fiche (dernière connexion, mot de passe)
     // Référentiel du stock (articles, régions, unités, types) : selon les droits cochés pour ce responsable.
     if (REFERENTIEL.has(col)) {
@@ -189,11 +206,14 @@ function creerRelaisServeur({ store, auth }) {
   async function lire(ctx, q) {
     const col = q.get('col');
     if (!col || col === 'compteurs' || !store.db || !CONNUES.has(col)) return { docs: [] };
-    const f = { ...filtreLecture(col, ctx.agence) };
+    const f = { ...filtreLecture(col, ctx.agence, ctx) };
     if (q.get('depuis')) f._maj = { $gte: q.get('depuis') };
     if (q.get('ids')) f._id = { $in: q.get('ids').split(',').filter(Boolean).slice(0, 500) };
-    if (q.get('idsSeuls')) return { ids: (await mongo(col).find(f, { projection: { _id: 1 } }).toArray()).map((d) => d._id) };
-    const docs = await mongo(col).find(f).toArray();
+    const parAgence = col === 'corbeille' && ctx.agence;
+    if (q.get('idsSeuls') && !parAgence) return { ids: (await mongo(col).find(f, { projection: { _id: 1 } }).toArray()).map((d) => d._id) };
+    let docs = await mongo(col).find(f).toArray();
+    if (parAgence) docs = docs.filter((d) => corbeilleDeLAgence(d, ctx.agence));
+    if (q.get('idsSeuls')) return { ids: docs.map((d) => d._id) };
     return { docs: docs.map((d) => nettoyer(col, d, ctx.agence)) };
   }
 

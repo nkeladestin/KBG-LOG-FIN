@@ -564,6 +564,7 @@ const MODELES_DROITS = {
   banque: { nom: 'Banque', perms: ['banque.voir', 'banque.saisir', 'fournisseurs.gerer', 'comptes.gerer', 'etats.voir'] },
   caisse: { nom: 'Caisse', perms: ['caisse.voir', 'caisse.saisir', 'caisse.cloturer', 'pv.voir', 'pv.saisir', 'etats.voir'] },
   stock: { nom: 'Stock (responsable du dépôt)', perms: ['stock.voir', 'stock.bons', 'stock.entrees', 'stock.livrer', 'stock.sorties', 'stock.corriger', 'stock.etats', 'stock.referentiel'] },
+  gestionnaire: { nom: 'Gestionnaire de stock + corrections', perms: ['stock.voir', 'stock.bons', 'stock.entrees', 'stock.livrer', 'stock.sorties', 'stock.corriger', 'stock.etats', 'stock.referentiel', 'donnees.modifier', 'donnees.supprimer'] },
   magasin: { nom: 'Magasinier (entrées et livraisons)', perms: ['stock.voir', 'stock.entrees', 'stock.livrer'] },
   lecture: { nom: 'Consultation seule', perms: ['banque.voir', 'caisse.voir', 'pv.voir', 'etats.voir', 'previsions.voir', 'stock.voir', 'stock.etats'] },
 };
@@ -582,12 +583,14 @@ PAGES.utilisateurs = {
     const groupes = [...new Set(perms.map((p) => p.groupe))];
     const resume = (u) => (u.type === 'admin' ? '<span class="badge int">Tous les droits</span>'
       : groupes.map((g) => { const t = perms.filter((p) => p.groupe === g); const n = t.filter((p) => u.permissionsEffectives.includes(p.cle)).length; return n ? `<span class="badge ${n === t.length ? 'in' : ''}">${g} ${n}/${t.length}</span>` : ''; }).join(' ') || '<span class="badge out">Aucun droit</span>');
-    const nResp = us.filter((u) => u.type !== 'admin').length;
-    return `${tete('Utilisateurs', "Chaque responsable d'agence ne voit que son agence et ne fait que ce que vous avez coché. L'administrateur voit toutes les agences.",
-      '<span class="actions"><button class="btn primary" data-action="user-edit">+ Nouveau responsable d\'agence</button></span>')}
+    const nResp = us.filter((u) => u.type === 'responsable').length;
+    const nGest = us.filter((u) => u.type === 'gestionnaire').length;
+    return `${tete('Utilisateurs', "Chaque responsable d'agence ne voit que son agence. Un gestionnaire (stock surtout) n'est pas responsable d'agence : il ne fait que ce que vous lui cochez, y compris modifier ou supprimer des saisies. L'administrateur voit tout.",
+      '<span class="actions"><button class="btn primary" data-action="user-edit">+ Nouveau responsable d\'agence</button> <button class="btn" data-action="user-edit" data-type="gestionnaire">+ Nouveau gestionnaire</button></span>')}
     <div class="kpis">
-      <div class="kpi"><div class="lbl">Responsables d'agence</div><div class="val">${nResp}</div><div class="sub">${us.filter((u) => u.type !== 'admin' && u.actif !== false).length} actif(s)</div></div>
-      <div class="kpi"><div class="lbl">Administrateurs</div><div class="val">${us.length - nResp}</div><div class="sub">Toutes agences, tous droits</div></div>
+      <div class="kpi"><div class="lbl">Responsables d'agence</div><div class="val">${nResp}</div><div class="sub">${us.filter((u) => u.type === 'responsable' && u.actif !== false).length} actif(s)</div></div>
+      <div class="kpi"><div class="lbl">Gestionnaires</div><div class="val">${nGest}</div><div class="sub">Droits cochés par l'administrateur</div></div>
+      <div class="kpi"><div class="lbl">Administrateurs</div><div class="val">${us.length - nResp - nGest}</div><div class="sub">Toutes agences, tous droits</div></div>
       <div class="kpi"><div class="lbl">Accès suspendus</div><div class="val">${us.filter((u) => u.actif === false).length}</div><div class="sub">Connexion impossible</div></div>
     </div>
     <div class="filters">
@@ -602,7 +605,9 @@ PAGES.utilisateurs = {
         <td><b>${esc(u.nom)}</b>${u.fonction ? `<br><small class="muted">${esc(u.fonction)}</small>` : ''}${u.telephone ? `<br><small class="muted">${esc(u.telephone)}</small>` : ''}</td>
         <td class="nowrap">${esc(u.identifiant)}${u._id === S.me._id ? ' <span class="badge int">vous</span>' : ''}</td>
         <td class="nowrap"><span class="mdp" data-mdp="${u._id}">••••••••</span> <button class="btn sm" data-action="mdp-voir" data-id="${u._id}">Afficher</button></td>
-        <td>${u.type === 'admin' ? '<span class="badge int">Administrateur</span><br><small class="muted">toutes les agences</small>' : `<span class="badge agence">${esc(nomAgenceId(u.agenceId) || 'Agence ?')}</span><br><small class="muted">Responsable d'agence</small>`}</td>
+        <td>${u.type === 'admin' ? '<span class="badge int">Administrateur</span><br><small class="muted">toutes les agences</small>'
+          : u.type === 'gestionnaire' ? `<span class="badge agence">${esc(u.agenceId ? nomAgenceId(u.agenceId) || 'Agence ?' : 'Toutes les agences')}</span><br><small class="muted">Gestionnaire</small>`
+            : `<span class="badge agence">${esc(nomAgenceId(u.agenceId) || 'Agence ?')}</span><br><small class="muted">Responsable d'agence</small>`}</td>
         <td class="droits-badges">${resume(u)}</td>
         <td>${u.actif === false ? '<span class="badge out">Suspendu</span>' : '<span class="badge in">Actif</span>'}${u.doitChanger ? '<br><span class="badge warn">changera son mot de passe</span>' : ''}</td>
         <td class="nowrap">${u.derniereConnexion ? fdt(u.derniereConnexion) : '<span class="muted">jamais</span>'}</td>
@@ -625,12 +630,12 @@ function motDePasseProvisoire() {
 
 ACTIONS['user-edit'] = (ds) => {
   const pg = PAGES.utilisateurs;
-  const u = (pg.us || []).find((x) => x._id === ds.id) || { type: 'responsable', permissionsEffectives: [] };
+  const u = (pg.us || []).find((x) => x._id === ds.id) || { type: ds.type === 'gestionnaire' ? 'gestionnaire' : 'responsable', permissionsEffectives: [] };
   const moi = u._id === S.me._id;
   const groupes = [...new Set(pg.perms.map((p) => p.groupe))];
   const agences = (S.me.agences || []).filter((g) => g.actif || g._id === u.agenceId);
   const agDefaut = u.agenceId || (S.filtres.userAg && S.filtres.userAg !== 'admin' ? S.filtres.userAg : '') || (agences.length === 1 ? agences[0]._id : '');
-  ouvrirModale(ds.id ? `Accès de ${u.nom}` : "Nouveau responsable d'agence", `<form id="f">
+  ouvrirModale(ds.id ? `Accès de ${u.nom}` : u.type === 'gestionnaire' ? 'Nouveau gestionnaire' : "Nouveau responsable d'agence", `<form id="f">
     <fieldset class="fieldset"><legend>Identité</legend><div class="form-grid">
       <label>Nom complet<input name="nom" value="${esc(u.nom)}" required></label>
       <label>Fonction<input name="fonction" value="${esc(u.fonction)}" placeholder="Chef d'agence, gérant…"></label>
@@ -639,9 +644,10 @@ ACTIONS['user-edit'] = (ds) => {
     </div></fieldset>
     <fieldset class="fieldset"><legend>Accès</legend><div class="form-grid">
       <label>Type de compte<select name="type" ${moi ? 'disabled' : ''}>
-        <option value="responsable" ${u.type !== 'admin' ? 'selected' : ''}>Responsable d'agence</option>
-        <option value="admin" ${u.type === 'admin' ? 'selected' : ''}>Administrateur (toutes agences)</option></select><span class="help">Le responsable ne voit que son agence et ne fait que ce qui est coché.</span></label>
-      <label id="champ-agence">Agence<select name="agenceId" ${moi ? 'disabled' : ''}><option value="">— Choisir l'agence —</option>${agences.map((g) => `<option value="${g._id}" ${g._id === agDefaut ? 'selected' : ''}>${esc(g.nom)}</option>`).join('')}</select></label>
+        <option value="responsable" ${u.type === 'responsable' ? 'selected' : ''}>Responsable d'agence</option>
+        <option value="gestionnaire" ${u.type === 'gestionnaire' ? 'selected' : ''}>Gestionnaire (stock…)</option>
+        <option value="admin" ${u.type === 'admin' ? 'selected' : ''}>Administrateur (toutes agences)</option></select><span class="help" id="aide-type"></span></label>
+      <label id="champ-agence">Agence<select name="agenceId" ${moi ? 'disabled' : ''}><option value="" data-choix>— Choisir l'agence —</option><option value="toutes" data-toutes ${u.type === 'gestionnaire' && ds.id && !u.agenceId ? 'selected' : ''}>Toutes les agences</option>${agences.map((g) => `<option value="${g._id}" ${g._id === agDefaut ? 'selected' : ''}>${esc(g.nom)}</option>`).join('')}</select></label>
       ${ds.id && !moi ? `<label>Statut<select name="actif"><option value="1">Actif</option><option value="0" ${u.actif === false ? 'selected' : ''}>Suspendu (connexion impossible)</option></select></label>` : ''}
     </div>${moi ? '<p class="muted" style="font-size:12.5px;margin:6px 0 0">Vous ne pouvez pas modifier votre propre accès.</p>' : ''}</fieldset>
     <fieldset class="fieldset"><legend>${ds.id ? 'Mot de passe (laisser vide pour le conserver)' : 'Mot de passe'}</legend><div class="form-grid">
@@ -649,7 +655,7 @@ ACTIONS['user-edit'] = (ds) => {
       <label>&nbsp;<button type="button" class="btn" id="gen-mdp">Générer un mot de passe</button></label>
       <label class="full check"><input type="checkbox" name="doitChanger"> Facultatif : lui demander de choisir son propre mot de passe à la première connexion</label>
     </div></fieldset>
-    <fieldset class="fieldset" id="bloc-perms"><legend>Ce que ce responsable peut faire dans son agence</legend>
+    <fieldset class="fieldset" id="bloc-perms"><legend id="titre-perms">Ce que ce responsable peut faire dans son agence</legend>
       <div class="modeles"><span class="muted" style="font-size:12.5px;align-self:center">Modèles :</span>${Object.entries(MODELES_DROITS).map(([k, m]) => `<button type="button" class="btn sm" data-modele="${k}">${esc(m.nom)}</button>`).join('')}<button type="button" class="btn sm" data-modele="aucun">Tout décocher</button></div>
       <div class="perm-grille">${groupes.map((g) => `<fieldset class="fieldset"><legend>${g} <button type="button" class="link" data-tout="${g}" style="font-size:12px;margin-left:6px">tout</button></legend>
         ${pg.perms.filter((p) => p.groupe === g).map((p) => `<label class="check"><input type="checkbox" name="perm" value="${p.cle}" data-groupe="${g}" ${u.permissionsEffectives.includes(p.cle) ? 'checked' : ''}> ${esc(p.libelle)}</label>`).join('')}
@@ -658,13 +664,23 @@ ACTIONS['user-edit'] = (ds) => {
     </fieldset>
     ${piedForm(ds.id ? 'Enregistrer' : "Créer l'accès")}</form>`, (b) => {
     const cases = () => $$('input[name=perm]', b);
-    const appliquer = (liste) => cases().forEach((c) => { c.checked = liste === null || liste.includes(c.value); });
-    if (!ds.id) appliquer(null); // nouveau responsable : gestion complète proposée, à ajuster
+    // « Gestion complète » = tout sauf les droits de correction (modifier / supprimer des saisies), à cocher exprès.
+    const appliquer = (liste) => cases().forEach((c) => { c.checked = liste === null ? !c.value.startsWith('donnees.') : liste.includes(c.value); });
+    if (!ds.id) appliquer(u.type === 'gestionnaire' ? MODELES_DROITS.stock.perms : null);
     $$('[data-modele]', b).forEach((x) => x.addEventListener('click', () => appliquer(x.dataset.modele === 'aucun' ? [] : MODELES_DROITS[x.dataset.modele].perms)));
     $$('[data-tout]', b).forEach((x) => x.addEventListener('click', () => {
       const cs = $$(`input[data-groupe="${x.dataset.tout}"]`, b); const tous = cs.every((c) => c.checked); cs.forEach((c) => { c.checked = !tous; });
     }));
-    const majType = () => { const adm = $('[name=type]', b).value === 'admin'; $('#bloc-perms', b).hidden = adm; $('#champ-agence', b).hidden = adm; };
+    const majType = () => {
+      const t = $('[name=type]', b).value; const adm = t === 'admin'; const sel = $('[name=agenceId]', b);
+      $('#bloc-perms', b).hidden = adm; $('#champ-agence', b).hidden = adm;
+      $('[data-toutes]', sel).hidden = t !== 'gestionnaire'; $('[data-toutes]', sel).disabled = t !== 'gestionnaire';
+      if (t !== 'gestionnaire' && sel.value === 'toutes') sel.value = agDefaut;
+      $('#aide-type', b).textContent = t === 'admin' ? 'Toutes les agences, tous les droits.' : t === 'gestionnaire'
+        ? "N'est pas responsable d'agence : travaille sur une agence ou sur toutes, avec seulement ce que vous cochez (dont, si vous le voulez, modifier ou supprimer des saisies)."
+        : 'Le responsable ne voit que son agence et ne fait que ce qui est coché.';
+      $('#titre-perms', b).textContent = t === 'gestionnaire' ? 'Ce que ce gestionnaire peut faire' : 'Ce que ce responsable peut faire dans son agence';
+    };
     $('[name=type]', b).addEventListener('change', majType); majType();
     $('#gen-mdp', b).addEventListener('click', () => { $('#mdp-prov', b).value = motDePasseProvisoire(); });
     lierFormulaire($('#f', b), async (d) => {
@@ -674,7 +690,7 @@ ACTIONS['user-edit'] = (ds) => {
       if (!moi) {
         corps.type = d.type;
         if (d.type !== 'admin') {
-          if (!d.agenceId) throw new Error("Choisissez l'agence du responsable.");
+          if (!d.agenceId) throw new Error(d.type === 'gestionnaire' ? "Choisissez l'agence (ou « Toutes les agences »)." : "Choisissez l'agence du responsable.");
           corps.agenceId = d.agenceId;
           corps.permissions = cases().filter((c) => c.checked).map((c) => c.value);
           if (!corps.permissions.length) throw new Error('Cochez au moins une permission.');
@@ -684,7 +700,7 @@ ACTIONS['user-edit'] = (ds) => {
       if (d.type === 'admin' && u.type !== 'admin' && !window.confirm(`${d.nom} deviendra administrateur : il verra TOUTES les agences et aura TOUS les droits. Confirmer ?`)) return;
       const r = await api(ds.id ? 'PUT' : 'POST', ds.id ? `/api/utilisateurs/${ds.id}` : '/api/utilisateurs', corps);
       fermerModale(); afficherPage();
-      if (!ds.id || d.motDePasse) recapAcces({ nom: d.nom, identifiant: ds.id ? u.identifiant : r.identifiant, motDePasse: d.motDePasse, agence: d.type === 'admin' ? 'toutes les agences' : nomAgenceId(d.agenceId) });
+      if (!ds.id || d.motDePasse) recapAcces({ nom: d.nom, identifiant: ds.id ? u.identifiant : r.identifiant, motDePasse: d.motDePasse, agence: d.type === 'admin' || d.agenceId === 'toutes' ? 'toutes les agences' : nomAgenceId(d.agenceId) });
       else toast('Accès mis à jour : les droits s\'appliquent immédiatement.', 'ok');
     });
   });

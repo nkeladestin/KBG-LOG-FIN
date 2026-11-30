@@ -7,7 +7,13 @@ const CM = { ref: { articles: [], regions: [], unites: [], types: [], typesMouve
 const ETATS_BON = { a_livrer: ['À livrer', 'warn'], partiel: ['Livraison partielle', 'int'], livre: ['Entièrement livré', 'in'], cloture: ['Clôturé', ''], annule: ['Annulé', 'out'] };
 const STATUTS_BL = { a_signer: ['À faire signer', 'warn'], signe: ['Signé', 'in'], annule: ['Annulé', 'out'] };
 const BADGE_MVT = { entree: 'in', livraison: 'out', sortie: 'out', retour: 'in', ajustement: 'warn', annulation: '' };
-const STATUTS_SORTIE = { sortie: ['Sortie définitive', ''], en_pret: ['Prêt en cours', 'int'], partiel: ['Prêt partiellement rendu', 'warn'], retard: ['Retour en retard', 'out'], rendu: ['Prêt entièrement rendu', 'in'], annulee: ['Annulée', ''] };
+const STATUTS_SORTIE = { sortie: ['Sortie définitive', ''], en_pret: ['Prêt en cours', 'int'], partiel: ['Prêt partiellement rendu', 'warn'], retard: ['Retour en retard', 'out'], rendu: ['Prêt entièrement rendu', 'in'], clos: ['Prêt clos', ''], annulee: ['Annulée', ''] };
+/** Statut affiché d'une sortie : celui posé par l'administrateur s'il existe, sinon le statut automatique. */
+const libStatutSortie = (x) => (x.statutManuel ? x.statutManuel.nom : (STATUTS_SORTIE[x.statut] || [x.statut])[0]);
+const badgeStatutSortie = (x) => (x.statutManuel
+  ? `<span class="badge ${x.statutManuel.termine ? '' : 'warn'}" title="Statut posé à la main${x.statutManuel.note ? ` : ${esc(x.statutManuel.note)}` : ''}">${esc(x.statutManuel.nom)}</span>${x.estPret && x.statut !== 'clos' ? `<br><small class="muted">${esc((STATUTS_SORTIE[x.statut] || [''])[0])}</small>` : ''}`
+  : `<span class="badge ${(STATUTS_SORTIE[x.statut] || [])[1] || ''}">${esc((STATUTS_SORTIE[x.statut] || [x.statut])[0])}</span>`);
+const peutStatuer = () => estAdmin() || peut('donnees.modifier');
 // Articles proposés par défaut dans un nouveau bon (colonnes habituelles des bons de vivres).
 const COLONNES_DEFAUT = ['Riz', 'Farine de maïs', 'Farine de manioc', 'Farine bouillie', 'Haricot', 'Poisson salé', 'Viande', 'Huile végétale', 'Sel', 'Tomate', 'Oignon'];
 
@@ -558,7 +564,7 @@ function objetMouvement(m) {
   if (m.type === 'livraison') return `${esc(m.uniteNom)} – BL ${esc(m.livraisonNumero)}<br><small class="muted">Bon ${esc(m.bonReference)} · ${esc(m.edition || '')}</small>`;
   if (m.type === 'entree') return `${esc(m.fournisseur || 'Entrée')}${m.document ? ` – ${esc(m.document)}` : ''}${m.bonReference ? `<br><small class="muted">pour le bon ${esc(m.bonReference)}</small>` : ''}`;
   if (m.type === 'annulation') return `${esc(m.libelle)}<br><small class="muted">${esc(m.motif || '')}</small>`;
-  if (m.type === 'sortie') return `<b>${esc(m.nature === 'Autre' ? m.precision : m.nature)}</b> – ${esc(m.beneficiaire)}${m.uniteNom ? ` (${esc(m.uniteNom)})` : ''} · BSO ${esc(m.bonSortieNumero)}<br><small class="muted">${esc(m.motif || '')}</small>`;
+  if (m.type === 'sortie') return `<b>${esc(m.precision ? (m.avecPrecision ? `${m.nature} : ${m.precision}` : m.precision) : m.nature)}</b> – ${esc(m.beneficiaire)}${m.uniteNom ? ` (${esc(m.uniteNom)})` : ''} · BSO ${esc(m.bonSortieNumero)}<br><small class="muted">${esc(m.motif || '')}</small>`;
   if (m.type === 'retour') return `${esc(m.libelle)}${m.rendPar ? `<br><small class="muted">rendu par ${esc(m.rendPar)}</small>` : ''}`;
   return `${esc(m.motif || m.libelle || '')}`;
 }
@@ -633,7 +639,8 @@ PAGES['referentiel-stock'] = {
     await chargerRefStock();
     if (paramUrl('onglet')) this.onglet = paramUrl('onglet');
     const o = this.onglet; const R = CM.ref; const ed = peut('stock.referentiel');
-    const ong = [['unites', `Unités (${R.unites.length})`], ['regions', `Régions militaires (${R.regions.length})`], ['articles', `Articles (${R.articles.length})`], ['types', 'Types de bons']];
+    const ong = [['unites', `Unités (${R.unites.length})`], ['regions', `Régions militaires (${R.regions.length})`], ['articles', `Articles (${R.articles.length})`], ['types', 'Types de bons'], ['natures', 'Natures de sortie'], ['statuts', 'Statuts de sortie']];
+    const adm = estAdmin(); // natures et statuts des sorties hors bon : administrateur uniquement
     const actif = (x) => (x.actif === false ? '<span class="badge">Inactif</span>' : '<span class="badge in">Actif</span>');
     const btn = (k, id) => (ed ? `<button class="btn sm" data-action="cmd-ref-edit" data-type="${k}" data-id="${id}">Modifier</button>` : '');
     let t = '';
@@ -641,10 +648,18 @@ PAGES['referentiel-stock'] = {
     if (o === 'regions') t = `<thead><tr><th>Région militaire</th><th>Code</th><th class="num">Unités</th><th>Statut</th><th></th></tr></thead><tbody>${R.regions.map((r) => `<tr><td><b>${esc(r.nom)}</b>${r.observations ? `<br><small class="muted">${esc(r.observations)}</small>` : ''}</td><td>${esc(r.code)}</td><td class="num">${R.unites.filter((u) => u.regionId === r._id).length}</td><td>${actif(r)}</td><td class="nowrap">${btn('regions', r._id)}${btnAdmin('stock-region', r._id, { modif: false })}</td></tr>`).join('') || vide(5, 'Aucune région : commencez par créer les régions militaires.')}</tbody>`;
     if (o === 'articles') t = `<thead><tr><th>Article</th><th>Conditionnement</th><th>Unité de compte</th><th class="num">Prix unitaire</th><th class="num">Stock minimum</th><th>Statut</th><th></th></tr></thead><tbody>${R.articles.map((a) => `<tr><td><b>${esc(a.designation)}</b></td><td>${esc(a.conditionnement)}</td><td>${esc(a.unite)}</td><td class="num">${a.prixUnitaire ? nb(a.prixUnitaire) : '—'}</td><td class="num">${a.seuilMin ? nq(a.seuilMin) : '—'}</td><td>${actif(a)}</td><td class="nowrap">${btn('articles', a._id)}${ed ? ` <button class="btn sm danger" data-action="cmd-art-suppr" data-id="${a._id}">Supprimer</button>` : ''}</td></tr>`).join('') || vide(7, 'Aucun article.')}</tbody>`;
     if (o === 'types') t = `<thead><tr><th>Type de bon</th><th>Quantités</th><th>Statut</th><th></th></tr></thead><tbody>${R.types.map((x) => `<tr><td><b>${esc(x.nom)}</b></td><td>${x.nature === 'mensuel' ? 'Mensuelles' : 'Temporaires'}</td><td>${actif(x)}</td><td class="nowrap">${btn('types', x._id)}${ed ? ` <button class="btn sm danger" data-action="cmd-type-suppr" data-id="${x._id}">Supprimer</button>` : ''}</td></tr>`).join('') || vide(4, 'Aucun type de bon.')}</tbody>`;
-    const nouveau = { unites: '+ Nouvelle unité', regions: '+ Nouvelle région', articles: '+ Nouvel article', types: '+ Nouveau type' }[o];
-    return `${tete('Régions, unités et articles', 'Référentiel commun à tous les dépôts', ed ? `<button class="btn primary" data-action="cmd-ref-edit" data-type="${o}">${nouveau}</button>` : '')}
+    const oui = (v) => (v ? '<span class="badge int">Oui</span>' : '<span class="muted">Non</span>');
+    if (o === 'natures') t = `<thead><tr><th>Nature de sortie</th><th>Prêt (à rendre)</th><th>Précision demandée</th><th>Statut</th><th></th></tr></thead><tbody>${(R.natures || []).map((x) => `<tr><td><b>${esc(x.nom)}</b></td><td>${oui(x.pret)}</td><td>${oui(x.precision)}</td><td>${actif(x)}</td><td class="nowrap">${adm ? `<button class="btn sm" data-action="cmd-nature-edit" data-id="${x._id}">Modifier</button> <button class="btn sm danger" data-action="cmd-nature-suppr" data-id="${x._id}">Supprimer</button>` : ''}</td></tr>`).join('') || vide(5, 'Aucune nature.')}</tbody>`;
+    if (o === 'statuts') t = `<thead><tr><th>Statut de sortie</th><th>Clôt le dossier</th><th>Statut</th><th></th></tr></thead><tbody>${(R.statutsSortie || []).map((x) => `<tr><td><b>${esc(x.nom)}</b></td><td>${x.termine ? '<span class="badge int">Oui : plus de retour attendu ni d\'alerte</span>' : '<span class="muted">Non</span>'}</td><td>${actif(x)}</td><td class="nowrap">${adm ? `<button class="btn sm" data-action="cmd-statut-edit" data-id="${x._id}">Modifier</button> <button class="btn sm danger" data-action="cmd-statut-suppr" data-id="${x._id}">Supprimer</button>` : ''}</td></tr>`).join('') || vide(4, 'Aucun statut : les sorties gardent leur statut automatique.')}</tbody>`;
+    const nouveau = { unites: '+ Nouvelle unité', regions: '+ Nouvelle région', articles: '+ Nouvel article', types: '+ Nouveau type', natures: '+ Nouvelle nature', statuts: '+ Nouveau statut' }[o];
+    const btnNouveau = o === 'natures' || o === 'statuts'
+      ? (adm ? `<button class="btn primary" data-action="${o === 'natures' ? 'cmd-nature-edit' : 'cmd-statut-edit'}">${nouveau}</button>` : '')
+      : (ed ? `<button class="btn primary" data-action="cmd-ref-edit" data-type="${o}">${nouveau}</button>` : '');
+    const aide = o === 'natures' ? '<p class="help" style="margin:0 0 10px">Natures proposées pour une sortie hors bon. « Prêt » : une date de retour est demandée et les retours sont suivis. Réservé à l\'administrateur.</p>'
+      : o === 'statuts' ? '<p class="help" style="margin:0 0 10px">Statuts que l\'administrateur peut poser à la main sur une sortie (bouton « Statut » de la liste des sorties). Un statut qui « clôt le dossier » arrête le suivi du prêt (plus d\'alerte de retard). Sans statut posé, le statut est calculé automatiquement.</p>' : '';
+    return `${tete('Régions, unités et articles', 'Référentiel commun à tous les dépôts', btnNouveau)}
     <div class="tabs">${ong.map(([k, v]) => `<button data-onglet="${k}" class="${k === o ? 'active' : ''}">${v}</button>`).join('')}</div>
-    <div class="card"><div class="table-wrap"><table class="data">${t}</table></div></div>`;
+    ${aide}<div class="card"><div class="table-wrap"><table class="data">${t}</table></div></div>`;
   },
   mount(root) { $$('[data-onglet]', root).forEach((b) => b.addEventListener('click', () => { this.onglet = b.dataset.onglet; if (location.hash.includes('?')) location.hash = '#/referentiel-stock'; else afficherPage(); })); },
 };
@@ -711,6 +726,63 @@ ACTIONS['cmd-type-suppr'] = async (ds) => {
   }));
 };
 
+/* ---------------------------- Natures et statuts des sorties hors bon (administrateur) */
+ACTIONS['cmd-nature-edit'] = (ds) => {
+  const x = (CM.ref.natures || []).find((y) => y._id === ds.id) || {};
+  ouvrirModale(ds.id ? `Modifier la nature « ${x.nom} »` : 'Nouvelle nature de sortie', `<form id="f"><div class="form-grid">
+    <label>Nom<input name="nom" value="${esc(x.nom)}" required maxlength="80" placeholder="ex. Prêt, Don, Transfert…"></label>
+    ${ds.id ? `<label>Statut<select name="actif"><option value="1">Active</option><option value="0" ${x.actif === false ? 'selected' : ''}>Désactivée (plus proposée)</option></select></label>` : ''}
+    <label class="full check"><input type="checkbox" name="pret" ${x.pret ? 'checked' : ''}> C'est un prêt : les articles doivent revenir (date de retour obligatoire, retours suivis, alerte en cas de retard)</label>
+    <label class="full check"><input type="checkbox" name="precision" ${x.precision ? 'checked' : ''}> Demander une précision en texte libre (comme « Autre »)</label>
+  </div>${ds.id ? '<p class="help">Les sorties déjà saisies gardent le nom de nature qu\'elles avaient.</p>' : ''}${piedForm()}</form>`, (m) => lierFormulaire($('#f', m), async (d) => {
+    const corps = { nom: d.nom, pret: $('[name=pret]', m).checked, precision: $('[name=precision]', m).checked, actif: d.actif === undefined ? true : d.actif === '1' };
+    await api(ds.id ? 'PUT' : 'POST', `/api/stock/natures${ds.id ? `/${ds.id}` : ''}`, corps);
+    fermerModale(); toast('Nature enregistrée.', 'ok'); afficherPage();
+  }));
+};
+ACTIONS['cmd-nature-suppr'] = async (ds) => {
+  const x = (CM.ref.natures || []).find((y) => y._id === ds.id) || {};
+  const u = await api('GET', `/api/stock/natures/${ds.id}/utilisations`);
+  if (u.sorties) {
+    ouvrirModale(`Supprimer la nature « ${x.nom} »`, `<form id="f"><p style="margin-top:0">${u.sorties} sortie(s) utilisent cette nature. Pour garder la traçabilité, elle ne peut pas être supprimée.</p>
+      <p>${x.actif === false ? 'Elle est déjà désactivée : elle n\'est plus proposée.' : 'Vous pouvez la <b>désactiver</b> : elle ne sera plus proposée pour les nouvelles sorties ; les sorties existantes la gardent.'}</p>
+      <p class="form-error" hidden></p><div class="form-foot"><button type="button" class="btn" data-action="close-modal">Fermer</button>${x.actif === false ? '' : '<button class="btn primary" type="submit">Désactiver la nature</button>'}</div></form>`,
+    (m) => lierFormulaire($('#f', m), async () => { await api('PUT', `/api/stock/natures/${ds.id}`, { ...x, actif: false }); fermerModale(); toast(`Nature « ${x.nom} » désactivée.`, 'ok'); afficherPage(); }));
+    return;
+  }
+  ouvrirModale(`Supprimer la nature « ${x.nom} »`, `<form id="f"><p style="margin-top:0">Aucune sortie n'utilise cette nature. Elle sera supprimée définitivement (opération tracée dans le journal d'audit).</p>
+    <p class="form-error" hidden></p><div class="form-foot"><button type="button" class="btn" data-action="close-modal">Annuler</button><button class="btn danger" type="submit">Supprimer définitivement</button></div></form>`,
+  (m) => lierFormulaire($('#f', m), async () => { await api('POST', `/api/stock/natures/${ds.id}/supprimer`); fermerModale(); toast(`Nature « ${x.nom} » supprimée.`, 'ok'); afficherPage(); }));
+};
+ACTIONS['cmd-statut-edit'] = (ds) => {
+  const x = (CM.ref.statutsSortie || []).find((y) => y._id === ds.id) || {};
+  ouvrirModale(ds.id ? `Modifier le statut « ${x.nom} »` : 'Nouveau statut de sortie', `<form id="f"><div class="form-grid">
+    <label>Nom<input name="nom" value="${esc(x.nom)}" required maxlength="80" placeholder="ex. Relancé, Régularisé, Perdu…"></label>
+    ${ds.id ? `<label>Statut<select name="actif"><option value="1">Actif</option><option value="0" ${x.actif === false ? 'selected' : ''}>Désactivé (plus proposé)</option></select></label>` : ''}
+    <label class="full check"><input type="checkbox" name="termine" ${x.termine ? 'checked' : ''}> Ce statut clôt le dossier : plus de retour attendu, plus d'alerte de retard</label>
+  </div>${piedForm()}</form>`, (m) => lierFormulaire($('#f', m), async (d) => {
+    await api(ds.id ? 'PUT' : 'POST', `/api/stock/statuts-sortie${ds.id ? `/${ds.id}` : ''}`, { nom: d.nom, termine: $('[name=termine]', m).checked, actif: d.actif === undefined ? true : d.actif === '1' });
+    fermerModale(); toast('Statut enregistré.', 'ok'); afficherPage();
+  }));
+};
+ACTIONS['cmd-statut-suppr'] = (ds) => {
+  const x = (CM.ref.statutsSortie || []).find((y) => y._id === ds.id) || {};
+  ouvrirModale(`Supprimer le statut « ${x.nom} »`, `<form id="f"><p style="margin-top:0">Le statut sera supprimé définitivement s'il n'est posé sur aucune sortie (sinon, désactivez-le).</p>
+    <p class="form-error" hidden></p><div class="form-foot"><button type="button" class="btn" data-action="close-modal">Annuler</button><button class="btn danger" type="submit">Supprimer</button></div></form>`,
+  (m) => lierFormulaire($('#f', m), async () => { await api('POST', `/api/stock/statuts-sortie/${ds.id}/supprimer`); fermerModale(); toast(`Statut « ${x.nom} » supprimé.`, 'ok'); afficherPage(); }));
+};
+ACTIONS['cmd-sortie-statut'] = async (ds) => {
+  await chargerRefStock();
+  const s = (PAGES['sorties-stock'].liste || []).find((y) => y._id === ds.id) || await api('GET', `/api/stock/sorties/${ds.id}`);
+  const cur = s.statutManuel ? s.statutManuel._id : '';
+  const liste = (CM.ref.statutsSortie || []).filter((x) => x.actif !== false || x._id === cur);
+  ouvrirModale(`Statut de la sortie ${s.bonSortieNumero}`, `<form id="f"><p style="margin-top:0">Statut automatique : <b>${esc((STATUTS_SORTIE[s.statut] || [s.statut])[0])}</b>.</p><div class="form-grid">
+    <label class="full">Statut<select name="statutId"><option value="">Automatique (calculé selon les retours)</option>${liste.map((x) => `<option value="${x._id}" ${x._id === cur ? 'selected' : ''}>${esc(x.nom)}${x.termine ? ' – clôt le dossier' : ''}</option>`).join('')}</select></label>
+    <label class="full">Note (facultatif, inscrite au journal)<input name="note" maxlength="300" value="${esc(s.statutManuel ? s.statutManuel.note : '')}"></label>
+  </div>${liste.length ? '' : '<p class="help">Aucun statut défini : l\'administrateur les crée dans « Régions, unités, articles » › Statuts de sortie.</p>'}${piedForm()}</form>`,
+  (m) => lierFormulaire($('#f', m), async (d) => { await api('POST', `/api/stock/sorties/${ds.id}/statut`, d); fermerModale(); toast('Statut de la sortie mis à jour.', 'ok'); afficherPage(); majBadgeStock(); }));
+};
+
 /* ================================================= Sorties hors bon de commande */
 PAGES['sorties-stock'] = {
   perm: 'stock.voir',
@@ -721,21 +793,21 @@ PAGES['sorties-stock'] = {
     const f = this.f;
     const liste = await api('GET', `/api/stock/sorties?${qs({ ...per(), nature: f.nature, statut: f.statut })}`);
     this.liste = liste;
-    const statut = (x) => `<span class="badge ${(STATUTS_SORTIE[x.statut] || [])[1] || ''}">${esc((STATUTS_SORTIE[x.statut] || [x.statut])[0])}</span>`;
     return `${tete('Sorties hors bon de commande', 'Prêts, dons, consommation interne… : sorties de stock qui ne dépendent d\'aucun bon de commande',
       '<span class="actions"><button class="btn primary" data-perm="stock.sorties" data-action="cmd-sortie">+ Nouvelle sortie</button><button class="btn" data-action="cmd-imprimer-sorties">Imprimer la liste</button></span>')}
-    ${barrePeriode(`<label>Nature<select data-f="nature"><option value="">Toutes</option>${(CM.ref.naturesSortie || []).map((n) => `<option ${n === f.nature ? 'selected' : ''}>${esc(n)}</option>`).join('')}</select></label>
-      <label>Statut<select data-f="statut"><option value="">Tous</option><option value="prets" ${f.statut === 'prets' ? 'selected' : ''}>Prêts non rendus</option>${Object.entries(STATUTS_SORTIE).map(([k, v]) => `<option value="${k}" ${k === f.statut ? 'selected' : ''}>${v[0]}</option>`).join('')}</select></label>`)}
+    ${barrePeriode(`<label>Nature<select data-f="nature"><option value="">Toutes</option>${(CM.ref.natures || []).map((n) => `<option value="${esc(n.nom)}" ${n.nom === f.nature ? 'selected' : ''}>${esc(n.nom)}</option>`).join('')}</select></label>
+      <label>Statut<select data-f="statut"><option value="">Tous</option><option value="prets" ${f.statut === 'prets' ? 'selected' : ''}>Prêts non rendus</option>${Object.entries(STATUTS_SORTIE).map(([k, v]) => `<option value="${k}" ${k === f.statut ? 'selected' : ''}>${v[0]}</option>`).join('')}${(CM.ref.statutsSortie || []).map((x) => `<option value="m:${x._id}" ${`m:${x._id}` === f.statut ? 'selected' : ''}>${esc(x.nom)} (posé à la main)</option>`).join('')}</select></label>`)}
     <div class="card"><div class="table-wrap"><table class="data">
       <thead><tr>${thAg()}<th>N° sortie</th><th>Date</th><th>Nature</th><th>Bénéficiaire</th><th>Articles</th><th>Statut</th><th>Saisi par</th><th></th></tr></thead>
       <tbody>${liste.map((x) => `<tr class="${x.annulePar ? 'muted barre' : ''}">${tdAg(x)}<td class="nowrap"><b>${esc(x.bonSortieNumero)}</b></td><td class="nowrap">${fd(x.date)}</td>
-        <td>${esc(x.nature === 'Autre' ? x.precision : x.nature)}${x.document ? `<br><small class="muted">${esc(x.document)}</small>` : ''}</td>
+        <td>${esc(x.natureLib)}${x.document ? `<br><small class="muted">${esc(x.document)}</small>` : ''}</td>
         <td><b>${esc(x.beneficiaire)}</b>${x.uniteNom ? `<br><small class="muted">${esc(x.uniteNom)}</small>` : ''}${x.fonction ? `<br><small class="muted">${esc(x.fonction)}</small>` : ''}</td>
-        <td><small>${x.lignesPret.map((l) => `${nq(l.prete)} ${esc(l.designation)}${x.nature === 'Prêt' && l.rendu ? ` <span class="muted">(rendu ${nq(l.rendu)})</span>` : ''}`).join('<br>')}</small></td>
-        <td>${statut(x)}${x.nature === 'Prêt' && x.dateRetourPrevue ? `<br><small class="muted">retour prévu le ${fd(x.dateRetourPrevue)}</small>` : ''}</td>
+        <td><small>${x.lignesPret.map((l) => `${nq(l.prete)} ${esc(l.designation)}${x.estPret && l.rendu ? ` <span class="muted">(rendu ${nq(l.rendu)})</span>` : ''}`).join('<br>')}</small></td>
+        <td>${badgeStatutSortie(x)}${x.estPret && x.dateRetourPrevue && !x.statutManuel ? `<br><small class="muted">retour prévu le ${fd(x.dateRetourPrevue)}</small>` : ''}</td>
         <td><small>${esc(x.nomCreateur)}<br>${fdt(x.creeLe)}</small></td>
         <td class="nowrap"><button class="btn sm" data-action="cmd-sortie-voir" data-id="${x._id}">Bon de sortie</button>
-          ${x.nature === 'Prêt' && !x.annulePar && x.resteARendre > 0 ? `<button class="btn sm primary" data-perm="stock.sorties" data-action="cmd-retour" data-id="${x._id}">Retour</button>` : ''}
+          ${x.peutRendre ? `<button class="btn sm primary" data-perm="stock.sorties" data-action="cmd-retour" data-id="${x._id}">Retour</button>` : ''}
+          ${!x.annulePar && peutStatuer() ? `<button class="btn sm" data-action="cmd-sortie-statut" data-id="${x._id}">Statut</button>` : ''}
           ${!x.annulePar ? `<button class="btn sm danger" data-perm="stock.corriger" data-action="cmd-mvt-annuler" data-id="${x._id}" data-num="${esc(x.bonSortieNumero)}">Annuler</button>` : ''}${btnAdmin('stock-mouvement', x._id)}</td></tr>`).join('') || vide(9, 'Aucune sortie hors bon de commande sur la période.')}</tbody>
     </table></div></div>`;
   },
@@ -754,7 +826,7 @@ ACTIONS['cmd-sortie'] = async () => {
   if (!dispo.length) { toast('Aucun article en stock dans ce dépôt.', 'err'); return; }
   ouvrirModale(`Sortie hors bon de commande – ${nomAgenceVue()}`, `<form id="f"><div class="form-grid">
     <label>Date<input type="date" name="date" value="${today()}" required></label>
-    <label>Nature de la sortie<select name="nature" required><option value="">— Choisir —</option>${(CM.ref.naturesSortie || []).map((n) => `<option>${esc(n)}</option>`).join('')}</select></label>
+    <label>Nature de la sortie<select name="natureId" required><option value="">— Choisir —</option>${actifs(CM.ref.natures || []).map((n) => `<option value="${n._id}">${esc(n.nom)}</option>`).join('')}</select></label>
     <label class="champ-autre" hidden>Préciser<input name="precision" placeholder="ex. transfert vers le camp X"></label>
     <label class="champ-pret" hidden>Retour prévu le<input type="date" name="dateRetourPrevue"></label>
     <label>Bénéficiaire (personne, service, organisme)<input name="beneficiaire" required placeholder="ex. Capt MUKENDI, service santé…"></label>
@@ -772,8 +844,11 @@ ACTIONS['cmd-sortie'] = async () => {
   ${piedForm('Valider et imprimer le bon de sortie')}</form>`, (m) => {
     modaleLarge();
     const f = $('#f', m);
-    const maj = () => { const n = $('[name=nature]', f).value; $('.champ-autre', f).hidden = n !== 'Autre'; $('.champ-pret', f).hidden = n !== 'Prêt'; $('[name=dateRetourPrevue]', f).required = n === 'Prêt'; $('[name=precision]', f).required = n === 'Autre'; };
-    $('[name=nature]', f).addEventListener('change', maj); maj();
+    const maj = () => {
+      const n = (CM.ref.natures || []).find((x) => x._id === $('[name=natureId]', f).value) || {};
+      $('.champ-autre', f).hidden = !n.precision; $('.champ-pret', f).hidden = !n.pret; $('[name=dateRetourPrevue]', f).required = !!n.pret; $('[name=precision]', f).required = !!n.precision;
+    };
+    $('[name=natureId]', f).addEventListener('change', maj); maj();
     lierFormulaire(f, async (d) => {
       const l = $$('[data-art]', m).filter((x) => Number(x.value) > 0).map((x) => ({ articleId: x.dataset.art, quantite: Number(x.value) }));
       if (!l.length) throw new Error('Indiquez au moins une quantité à sortir.');
@@ -804,12 +879,12 @@ ACTIONS['cmd-imprimer-sorties'] = () => {
   const liste = PAGES['sorties-stock'].liste;
   const html = `${entete('Sorties hors bon de commande', { periode: S.periode })}
   <table class="dt petit" style="margin-top:10px"><thead><tr>${consolideStock() ? '<th>Dépôt</th>' : ''}<th>N°</th><th>Date</th><th>Nature</th><th>Bénéficiaire</th><th>Motif</th><th>Articles</th><th>Statut</th></tr></thead>
-  <tbody>${liste.map((x) => `<tr>${consolideStock() ? `<td>${esc(nomAgenceId(x.agenceId))}</td>` : ''}<td>${esc(x.bonSortieNumero)}</td><td>${fd(x.date)}</td><td>${esc(x.nature === 'Autre' ? x.precision : x.nature)}</td><td>${esc(x.beneficiaire)}${x.uniteNom ? ` (${esc(x.uniteNom)})` : ''}</td><td>${esc(x.motif)}</td>
-    <td>${x.lignesPret.map((l) => `${nq(l.prete)} ${esc(l.designation)}${l.rendu ? ` (rendu ${nq(l.rendu)})` : ''}`).join(', ')}</td><td>${esc((STATUTS_SORTIE[x.statut] || [x.statut])[0])}</td></tr>`).join('') || '<tr><td colspan="8">Aucune sortie</td></tr>'}</tbody></table>`;
+  <tbody>${liste.map((x) => `<tr>${consolideStock() ? `<td>${esc(nomAgenceId(x.agenceId))}</td>` : ''}<td>${esc(x.bonSortieNumero)}</td><td>${fd(x.date)}</td><td>${esc(x.natureLib)}</td><td>${esc(x.beneficiaire)}${x.uniteNom ? ` (${esc(x.uniteNom)})` : ''}</td><td>${esc(x.motif)}</td>
+    <td>${x.lignesPret.map((l) => `${nq(l.prete)} ${esc(l.designation)}${l.rendu ? ` (rendu ${nq(l.rendu)})` : ''}`).join(', ')}</td><td>${esc(libStatutSortie(x))}</td></tr>`).join('') || '<tr><td colspan="8">Aucune sortie</td></tr>'}</tbody></table>`;
   ouvrirDocument('Sorties hors bon de commande', feuille(html), { paysage: true, fichier: 'Sorties_hors_bon' });
 };
 function docBonSortie(s) {
-  const nat = s.nature === 'Autre' ? s.precision : s.nature;
+  const nat = s.natureLib;
   const html = `${entete('Bon de sortie', { numero: s.bonSortieNumero, date: s.date })}
   ${s.annulePar ? `<div class="annule-tampon">Annulé – ${esc(s.motifAnnulation || '')}</div>` : ''}
   <div class="kv" style="margin-top:10px">
@@ -818,13 +893,14 @@ function docBonSortie(s) {
     ${s.uniteNom ? `<div>Unité</div><div>${esc(s.uniteNom)}</div>` : ''}
     <div>Motif</div><div>${esc(s.motif)}</div>
     ${s.document ? `<div>Pièce / référence</div><div>${esc(s.document)}</div>` : ''}
-    ${s.nature === 'Prêt' ? `<div>Retour prévu le</div><div><b>${fd(s.dateRetourPrevue)}</b></div>` : ''}
+    ${s.estPret ? `<div>Retour prévu le</div><div><b>${fd(s.dateRetourPrevue)}</b></div>` : ''}
     ${s.observations ? `<div>Observations</div><div>${esc(s.observations)}</div>` : ''}
+    ${s.statutManuel ? `<div>Statut</div><div><b>${esc(s.statutManuel.nom)}</b>${s.statutManuel.note ? ` – ${esc(s.statutManuel.note)}` : ''}</div>` : ''}
   </div>
-  <table class="dt" style="margin-top:12px"><thead><tr><th>N°</th><th>Article</th><th>Conditionnement</th><th class="num">Quantité sortie</th>${s.nature === 'Prêt' ? '<th class="num">Rendu</th><th class="num">Reste à rendre</th>' : ''}</tr></thead>
-  <tbody>${s.lignesPret.map((l, i) => `<tr><td>${i + 1}</td><td>${esc(l.designation)}</td><td>${esc(l.conditionnement)}</td><td class="num"><b>${nq(l.prete)}</b></td>${s.nature === 'Prêt' ? `<td class="num">${nq(l.rendu)}</td><td class="num">${nq(l.reste)}</td>` : ''}</tr>`).join('')}</tbody></table>
+  <table class="dt" style="margin-top:12px"><thead><tr><th>N°</th><th>Article</th><th>Conditionnement</th><th class="num">Quantité sortie</th>${s.estPret ? '<th class="num">Rendu</th><th class="num">Reste à rendre</th>' : ''}</tr></thead>
+  <tbody>${s.lignesPret.map((l, i) => `<tr><td>${i + 1}</td><td>${esc(l.designation)}</td><td>${esc(l.conditionnement)}</td><td class="num"><b>${nq(l.prete)}</b></td>${s.estPret ? `<td class="num">${nq(l.rendu)}</td><td class="num">${nq(l.reste)}</td>` : ''}</tr>`).join('')}</tbody></table>
   ${s.retours && s.retours.length ? `<p class="note">Retours : ${s.retours.map((r) => `${esc(r.numero)} du ${fd(r.date)}${r.annulePar ? ' (annulé)' : ''}`).join(' ; ')}.</p>` : ''}
-  <p class="note">Établi par ${esc(s.nomCreateur)} le ${fdt(s.creeLe)}.${s.nature === 'Prêt' ? ' Le bénéficiaire s\'engage à rendre les articles prêtés à la date indiquée.' : ''}</p>
+  <p class="note">Établi par ${esc(s.nomCreateur)} le ${fdt(s.creeLe)}.${s.estPret ? ' Le bénéficiaire s\'engage à rendre les articles prêtés à la date indiquée.' : ''}</p>
   ${signatures([{ titre: 'Le Magasinier' }, { titre: 'Le Bénéficiaire (nom et signature)' }, { titre: 'Le Responsable du dépôt' }])}`;
   ouvrirDocument(`Bon de sortie ${s.bonSortieNumero}`, feuille(`${html}<p class="exemplaire">Exemplaire dépôt</p>`) + feuille(`${html}<p class="exemplaire">Exemplaire bénéficiaire</p>`), { fichier: `BSO_${s.bonSortieNumero}` });
 }

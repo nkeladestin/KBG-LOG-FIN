@@ -14,12 +14,32 @@ const r2 = (x) => Math.round(Number(x) * 100) / 100;
 const q3 = (x) => Math.round(Number(x) * 1000) / 1000;
 const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
 
-function createAdmin({ store, donnees, svc, broadcast, verifierMdp, version = '', reinitCompteurs = null, peutRenumeroter = () => false, apresReinit = null }) {
+function createAdmin({ store, donnees, svc, broadcast, droits = null, verifierMdp, version = '', reinitCompteurs = null, peutRenumeroter = () => false, apresReinit = null }) {
   const { ErreurMetier, audit, getParametres, texte } = svc;
   const now = () => new Date().toISOString();
   const col = (c) => store.col(c);
   const un = async (c, id) => (id ? col(c).findOne({ _id: id }) : null);
   const exigerAdmin = (user) => { if (!user || user.role !== 'admin') throw new ErreurMetier("Réservé à l'administrateur.", 403); };
+  /*
+   * Droits de correction délégués : l'administrateur peut cocher « Modifier des saisies » et/ou « Supprimer des saisies »
+   * pour un gestionnaire ou un responsable. Celui-ci n'agit alors que sur ce qu'il a le droit de voir, et seulement
+   * dans son agence s'il y est rattaché. Les agences, la réinitialisation et la purge de la corbeille restent à l'administrateur.
+   */
+  const VOIR = {
+    operation: 'banque.voir', ordre: 'banque.voir', bon: 'caisse.voir', pv: 'pv.voir', cloture: 'caisse.cloturer', compte: 'comptes.gerer', fournisseur: 'fournisseurs.gerer',
+    'stock-bon': 'stock.voir', 'stock-livraison': 'stock.voir', 'stock-mouvement': 'stock.voir', 'stock-region': 'stock.referentiel', 'stock-unite': 'stock.referentiel',
+  };
+  const permsDe = async (user) => (droits ? droits.permissionsUtilisateur(user) : []);
+  const agenceDoc = (x) => x.agenceId || 'siege';
+  async function exigerDroit(user, action, t, docs = []) {
+    if (user && user.role === 'admin') return;
+    const perms = await permsDe(user);
+    const cle = action === 'modifier' ? 'donnees.modifier' : 'donnees.supprimer';
+    if (!perms.includes(cle)) throw new ErreurMetier(action === 'modifier' ? "Vous n'avez pas le droit de modifier des saisies (à demander à l'administrateur)." : "Vous n'avez pas le droit de supprimer des saisies (à demander à l'administrateur).", 403);
+    if (t && (!VOIR[t] || !perms.includes(VOIR[t]))) throw new ErreurMetier("Réservé à l'administrateur.", 403);
+    if (user.agenceId && docs.some((x) => x && x.agenceId !== undefined && agenceDoc(x) !== user.agenceId)) throw new ErreurMetier('Élément introuvable.', 404);
+  }
+  const quiFait = (user) => (user.role === 'admin' ? "par l'administrateur" : `par ${user.nom || user.identifiant} (droit de correction)`);
   const fd = (d) => (d ? String(d).split('-').reverse().join('/') : '');
   const nbf = (x) => new Intl.NumberFormat('fr-FR', { maximumFractionDigits: 2 }).format(Number(x) || 0).replace(/ /g, ' ');
 
@@ -116,29 +136,36 @@ function createAdmin({ store, donnees, svc, broadcast, verifierMdp, version = ''
     if (!d) throw new ErreurMetier(`${T.nom} introuvable (déjà supprimé ?).`, 404);
     return { T, d };
   }
+  const pretDe = (m) => (m.estPret !== undefined ? !!m.estPret : m.nature === 'Prêt');
+  const natureDe = (m) => (m.precision ? (m.avecPrecision ? `${m.nature} : ${m.precision}` : m.precision) : m.nature);
   const NOMS_COL = { operations: 'Opération bancaire', bons: 'Bon de caisse', ordres: 'Ordre de virement', cmd_livraisons: 'Bon de livraison', cmd_mouvements: 'Mouvement de stock', cmd_unites: 'Unité' };
   const libDoc = (c, x) => `${NOMS_COL[c] || c} ${x.numero || x.nom || ''}`.trim();
 
   /** Ce qui sera supprimé avec l'élément, et les avertissements (journée clôturée…). */
   async function apercu(user, t, id) {
-    exigerAdmin(user);
     const { T, d } = await charger(t, id);
+    const perms = user.role === 'admin' ? null : await permsDe(user);
+    await exigerDroit(user, perms && !perms.includes('donnees.supprimer') ? 'modifier' : 'supprimer', t, [d]);
     const liees = await T.liees(d);
+    await exigerDroit(user, perms && !perms.includes('donnees.supprimer') ? 'modifier' : 'supprimer', t, liees.map(([, x]) => x));
     const avert = [];
     const derniere = (await col('clotures').find({ agenceId: d.agenceId }, { sort: { date: -1 }, limit: 1 }))[0];
     const caisse = [[T.col, d], ...liees].filter(([c]) => c === 'bons').map(([, x]) => x);
     if (derniere && caisse.some((b) => b.date <= derniere.date)) avert.push(`La caisse est clôturée jusqu'au ${fd(derniere.date)} : le solde de caisse de ces journées va changer.`);
     if (t === 'stock-mouvement' && d.type === 'entree') avert.push("Le stock du dépôt diminuera d'autant : vérifiez qu'il ne devient pas négatif.");
-    return { type: t, nom: T.nom, libelle: T.lib(d), liees: liees.map(([c, x]) => libDoc(c, x)), avertissements: avert, modifiable: !!MODIFS[t], champs: MODIFS[t] ? await MODIFS[t].champs(d) : [] };
+    const peutModifier = !perms || perms.includes('donnees.modifier');
+    return { type: t, nom: T.nom, libelle: T.lib(d), liees: liees.map(([c, x]) => libDoc(c, x)), avertissements: avert, modifiable: !!MODIFS[t] && peutModifier, peutSupprimer: !perms || perms.includes('donnees.supprimer'), champs: MODIFS[t] && peutModifier ? await MODIFS[t].champs(d) : [] };
   }
 
   /* ------------------------------------------------------------ Suppression */
   async function supprimer(user, t, id, motif) {
-    exigerAdmin(user);
+    if (t === 'agence') exigerAdmin(user);
+    const { T, d } = await charger(t, id);
+    await exigerDroit(user, 'supprimer', t, [d]);
     motif = texte(motif, 300);
     if (!motif) throw new ErreurMetier('Indiquez le motif de la suppression (il figurera au journal).');
-    const { T, d } = await charger(t, id);
     const liees = await T.liees(d);
+    await exigerDroit(user, 'supprimer', t, liees.map(([, x]) => x));
     const docs = [[T.col, d], ...liees];
     const vus = new Set();
     const uniques = docs.filter(([c, x]) => { const k = `${c}|${x._id}`; if (vus.has(k)) return false; vus.add(k); return true; });
@@ -152,7 +179,7 @@ function createAdmin({ store, donnees, svc, broadcast, verifierMdp, version = ''
       await col('cmd_mouvements').updateOne({ _id: d.annuleMouvementId }, { $set: { annulePar: null, annuleLe: null, motifAnnulation: null } });
     }
     for (const [c, x] of uniques) await col(c).deleteMany({ _id: x._id });
-    await audit(donnees, user, `Suppression par l'administrateur : ${T.nom.toLowerCase()}`, T.lib(d),
+    await audit(donnees, user, `Suppression ${quiFait(user)} : ${T.nom.toLowerCase()}`, T.lib(d),
       `Motif : ${motif}${liees.length ? ` – supprimé avec : ${liees.map(([c, x]) => libDoc(c, x)).join(', ')}` : ''} (récupérable dans la corbeille)`);
     new Set(uniques.map(([c]) => c)).forEach((c) => broadcast(c));
     broadcast('corbeille');
@@ -261,7 +288,7 @@ function createAdmin({ store, donnees, svc, broadcast, verifierMdp, version = ''
         if (m.type === 'livraison') throw new ErreurMetier('Une livraison se modifie depuis son bon de livraison (menu Livraisons).');
         if (m.type === 'sortie') {
           return [champDate('date', 'Date', m.date), champTexte('beneficiaire', 'Bénéficiaire', m.beneficiaire, 160), champTexte('motif', 'Motif', m.motif, 500),
-            champTexte('document', 'Pièce / référence', m.document, 80), ...(m.nature === 'Prêt' ? [champDate('dateRetourPrevue', 'Retour prévu le', m.dateRetourPrevue)] : []),
+            champTexte('document', 'Pièce / référence', m.document, 80), ...(pretDe(m) ? [champDate('dateRetourPrevue', 'Retour prévu le', m.dateRetourPrevue)] : []),
             ...m.lignes.map((x, i) => ({ ...champMontant(`q${i}`, `${x.designation} (quantité sortie)`, -x.quantite), zero: true }))];
         }
         return [champDate('date', 'Date', m.date), ...(m.type === 'entree' ? [champTexte('fournisseur', 'Fournisseur', m.fournisseur, 160), champTexte('document', 'Pièce', m.document, 80)] : [champTexte('motif', 'Motif', m.motif, 300)]),
@@ -272,9 +299,9 @@ function createAdmin({ store, donnees, svc, broadcast, verifierMdp, version = ''
         if (m.type === 'sortie') {
           const lignes = m.lignes.map((x, i) => { const q = q3(String(v[`q${i}`] ?? -x.quantite).replace(',', '.')); if (!Number.isFinite(q) || q < 0) throw new ErreurMetier('Quantité invalide.'); return { ...x, quantite: -q }; }).filter((x) => x.quantite !== 0);
           if (!lignes.length) throw new ErreurMetier('Toutes les quantités sont à zéro : supprimez plutôt la sortie.');
-          const nouv = { date: lireDate(v.date, 'Date'), beneficiaire: texte(v.beneficiaire, 160), motif: texte(v.motif, 500), document: texte(v.document, 80), ...(m.nature === 'Prêt' ? { dateRetourPrevue: lireDate(v.dateRetourPrevue, 'Retour prévu le') } : {}) };
+          const nouv = { date: lireDate(v.date, 'Date'), beneficiaire: texte(v.beneficiaire, 160), motif: texte(v.motif, 500), document: texte(v.document, 80), ...(pretDe(m) ? { dateRetourPrevue: lireDate(v.dateRetourPrevue, 'Retour prévu le') } : {}) };
           if (!nouv.beneficiaire) throw new ErreurMetier('Bénéficiaire obligatoire.');
-          await col('cmd_mouvements').updateOne({ _id: m._id }, { $set: { ...nouv, lignes, libelle: `${m.nature === 'Autre' ? m.precision : m.nature} – ${nouv.beneficiaire}`, modifieLe: now(), modifiePar: user.identifiant } });
+          await col('cmd_mouvements').updateOne({ _id: m._id }, { $set: { ...nouv, lignes, libelle: `${natureDe(m)} – ${nouv.beneficiaire}`, modifieLe: now(), modifiePar: user.identifiant } });
           const ch = diff(m, nouv, Object.keys(nouv));
           m.lignes.forEach((x) => { const n = lignes.find((y) => y.articleId === x.articleId); if (!n || n.quantite !== x.quantite) ch.push(`${x.designation} : ${-x.quantite} → ${n ? -n.quantite : 0}`); });
           return { cible: m.bonSortieNumero || m.numero, changements: ch, cols: ['cmd_mouvements'] };
@@ -298,26 +325,32 @@ function createAdmin({ store, donnees, svc, broadcast, verifierMdp, version = ''
   };
 
   async function modifier(user, t, id, valeurs) {
-    exigerAdmin(user);
     const M = MODIFS[t];
     if (!M) throw new ErreurMetier("Ce type d'élément se modifie depuis son propre écran.");
     const { T, d } = await charger(t, id);
+    await exigerDroit(user, 'modifier', t, [d, ...(await T.liees(d)).map(([, x]) => x)]);
     const r = await M.appliquer(user, d, valeurs || {});
-    if (r.changements.length) await audit(donnees, user, `Modification par l'administrateur : ${T.nom.toLowerCase()}`, r.cible, r.changements.join(' ; ').slice(0, 3000));
+    if (r.changements.length) await audit(donnees, user, `Modification ${quiFait(user)} : ${T.nom.toLowerCase()}`, r.cible, r.changements.join(' ; ').slice(0, 3000));
     r.cols.forEach((c) => broadcast(c));
     return { ok: true, changements: r.changements };
   }
 
   /* --------------------------------------------------------------- Corbeille */
+  const corbeilleVisible = async (user, c) => {
+    if (user.role === 'admin') return true;
+    try { await exigerDroit(user, 'supprimer', c.type, c.docs.map((e) => e.doc)); return true; } catch { return false; }
+  };
   async function corbeille(user) {
-    exigerAdmin(user);
-    return (await col('corbeille').find({})).sort((a, b) => b.supprimeLe.localeCompare(a.supprimeLe))
+    await exigerDroit(user, 'supprimer');
+    const tous = [];
+    for (const c of await col('corbeille').find({})) if (await corbeilleVisible(user, c)) tous.push(c);
+    return tous.sort((a, b) => b.supprimeLe.localeCompare(a.supprimeLe))
       .map(({ docs, ...x }) => ({ ...x, nbDocs: docs.length, contenu: docs.map((e) => libDoc(e.col, e.doc)) }));
   }
   async function restaurer(user, id) {
-    exigerAdmin(user);
+    await exigerDroit(user, 'supprimer');
     const c = await un('corbeille', id);
-    if (!c) throw new ErreurMetier('Élément introuvable dans la corbeille.', 404);
+    if (!c || !(await corbeilleVisible(user, c))) throw new ErreurMetier('Élément introuvable dans la corbeille.', 404);
     const existants = [];
     for (const e of c.docs) if (await un(e.col, e.doc._id)) existants.push(libDoc(e.col, e.doc));
     if (existants.length) throw new ErreurMetier(`Restauration impossible : ${existants.join(', ')} existe déjà.`);
@@ -351,7 +384,7 @@ function createAdmin({ store, donnees, svc, broadcast, verifierMdp, version = ''
     stock: { nom: 'Stock', detail: 'bons de commande, livraisons, entrées, sorties hors bon, inventaires, mouvements', cols: ['cmd_bons', 'cmd_livraisons', 'cmd_mouvements'], prefixes: ['BC', 'BL', 'MV', 'BSO'], defaut: true },
     corbeille: { nom: 'Corbeille', detail: 'éléments supprimés en attente', cols: ['corbeille'], defaut: true },
     comptes: { nom: 'Comptes bancaires et fournisseurs', detail: 'fiches des comptes (soldes initiaux) et des fournisseurs', cols: ['comptes', 'fournisseurs'], defaut: false },
-    referentiel: { nom: 'Régions, unités, articles et types de bons', detail: 'les articles et types de bons par défaut sont recréés', cols: ['cmd_regions', 'cmd_unites', 'cmd_articles', 'cmd_types'], defaut: false },
+    referentiel: { nom: 'Régions, unités, articles, types de bons, natures et statuts de sortie', detail: 'les articles, types de bons et natures de sortie par défaut sont recréés', cols: ['cmd_regions', 'cmd_unites', 'cmd_articles', 'cmd_types', 'cmd_natures', 'cmd_statuts_sortie'], defaut: false },
     audit: { nom: "Journal d'audit", detail: "historique des opérations (la réinitialisation elle-même y reste inscrite)", cols: ['audit'], defaut: false },
   };
   const { PAR_AGENCE: PAR_AG, SIEGE } = require('./agences');

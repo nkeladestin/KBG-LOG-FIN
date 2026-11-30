@@ -5,11 +5,24 @@
    ===================================================================== */
 const estAdmin = () => !!(S.me && S.me.role === 'admin');
 
-/** Boutons réservés à l'administrateur, à placer dans la cellule d'actions d'une ligne. */
+/*
+ * Droits de correction : l'administrateur a tout ; un gestionnaire ou un responsable n'a que ce que
+ * l'administrateur lui a coché (« Modifier des saisies », « Supprimer des saisies »), et seulement
+ * sur ce qu'il a le droit de voir. Le serveur vérifie de nouveau à chaque action.
+ */
+const VOIR_CORRECTION = {
+  operation: 'banque.voir', ordre: 'banque.voir', bon: 'caisse.voir', pv: 'pv.voir', cloture: 'caisse.cloturer', compte: 'comptes.gerer', fournisseur: 'fournisseurs.gerer',
+  'stock-bon': 'stock.voir', 'stock-livraison': 'stock.voir', 'stock-mouvement': 'stock.voir', 'stock-region': 'stock.referentiel', 'stock-unite': 'stock.referentiel',
+};
+const peutCorriger = (action, type) => estAdmin() || (type !== 'agence' && !!VOIR_CORRECTION[type] && peut(VOIR_CORRECTION[type]) && peut(action === 'modifier' ? 'donnees.modifier' : 'donnees.supprimer'));
+
+/** Boutons « Modifier » / « Supprimer » (administrateur, ou droit de correction délégué), à placer dans la cellule d'actions d'une ligne. */
 function btnAdmin(type, id, { modif = true, num = '' } = {}) {
-  if (!estAdmin() || !id) return '';
-  return `<span class="admin-actions">${modif ? `<button class="btn sm admin" data-action="adm-modif" data-type="${type}" data-id="${id}" title="Modifier (administrateur)">Modifier</button>` : ''}`
-    + `<button class="btn sm admin danger" data-action="adm-suppr" data-type="${type}" data-id="${id}" data-num="${esc(num)}" title="Supprimer (administrateur)">Supprimer</button></span>`;
+  if (!id) return '';
+  const m = modif && peutCorriger('modifier', type); const sup = peutCorriger('supprimer', type);
+  if (!m && !sup) return '';
+  return `<span class="admin-actions">${m ? `<button class="btn sm admin" data-action="adm-modif" data-type="${type}" data-id="${id}" title="Modifier la saisie">Modifier</button>` : ''}`
+    + `${sup ? `<button class="btn sm admin danger" data-action="adm-suppr" data-type="${type}" data-id="${id}" data-num="${esc(num)}" title="Supprimer (récupérable dans la corbeille)">Supprimer</button>` : ''}</span>`;
 }
 
 ACTIONS['adm-suppr'] = async (ds) => {
@@ -71,14 +84,14 @@ const LIB_TYPES = {
 PAGES.corbeille = {
   perm: null,
   async render() {
-    if (!estAdmin()) return `${tete('Corbeille', '')}<div class="card"><p class="empty">Réservé à l'administrateur.</p></div>`;
+    if (!estAdmin() && !peut('donnees.supprimer')) return `${tete('Corbeille', '')}<div class="card"><p class="empty">Réservé à l'administrateur.</p></div>`;
     const liste = await api('GET', '/api/admin/corbeille');
-    return `${tete('Corbeille', "Éléments supprimés par l'administrateur : restaurez-les à l'identique (même numéro) ou supprimez-les définitivement")}
+    return `${tete('Corbeille', "Éléments supprimés (par l'administrateur ou un utilisateur autorisé) : restaurez-les à l'identique (même numéro) ou supprimez-les définitivement")}
     <div class="card"><div class="table-wrap"><table class="data">
       <thead><tr><th>Supprimé le</th><th>Type</th><th>Élément</th><th>Avec</th><th>Motif</th><th>Par</th><th></th></tr></thead>
       <tbody>${liste.map((c) => `<tr><td class="nowrap">${fdt(c.supprimeLe)}</td><td>${esc(LIB_TYPES[c.type] || c.nom)}</td><td><b>${esc(c.libelle)}</b></td>
         <td><small>${c.contenu.slice(1).map(esc).join('<br>') || '—'}</small></td><td>${esc(c.motif)}</td><td>${esc(c.nomSuppression || c.supprimePar)}</td>
-        <td class="nowrap"><button class="btn sm primary" data-action="adm-restaurer" data-id="${c._id}">Restaurer</button> <button class="btn sm danger" data-action="adm-purger" data-id="${c._id}" data-lib="${esc(c.libelle)}">Supprimer définitivement</button></td></tr>`).join('') || vide(7, 'La corbeille est vide.')}</tbody>
+        <td class="nowrap"><button class="btn sm primary" data-action="adm-restaurer" data-id="${c._id}">Restaurer</button>${estAdmin() ? ` <button class="btn sm danger" data-action="adm-purger" data-id="${c._id}" data-lib="${esc(c.libelle)}">Supprimer définitivement</button>` : ''}</td></tr>`).join('') || vide(7, 'La corbeille est vide.')}</tbody>
     </table></div></div>`;
   },
 };

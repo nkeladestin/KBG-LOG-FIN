@@ -157,6 +157,11 @@ L'application est un unique processus Node.js sans étape de compilation. Option
   la pièce de référence et, pour un prêt, la date de retour prévue. Le stock du dépôt diminue sans toucher aux bons de commande ;
   un **bon de sortie** numéroté (BSO-…) est imprimé en 2 exemplaires pour signature du bénéficiaire. Les prêts se rendent en une
   ou plusieurs fois (retour en stock) ; un prêt non rendu à la date prévue déclenche une alerte. Droit à cocher : « sorties hors bon ».
+  **Natures et statuts** (administrateur, menu Régions, unités, articles → onglets « Natures de sortie » et « Statuts de sortie ») :
+  ajouter, modifier, supprimer (une nature déjà utilisée se désactive au lieu d'être supprimée). Une nature peut être « de type prêt »
+  (date de retour, retours, alerte) et/ou demander une précision. Un statut (ex. « Relancé », « Régularisé », « Perdu ») se pose à la main
+  sur une sortie (bouton « Statut ») ; s'il « clôt le dossier », le prêt n'attend plus de retour et ne donne plus d'alerte. Sans statut posé,
+  le statut est calculé automatiquement.
 - *Traçabilité* : chaque entrée, livraison, ajustement d'inventaire ou annulation est un mouvement horodaté, non modifiable, avec l'utilisateur qui l'a fait ; fiche de stock par article avec solde ; journal d'audit.
 - *Alertes* : réapprovisionnement quand le stock ne couvre pas les restes à livrer (quantité à acheter et valeur estimée), stock sous le minimum, bons de livraison non signés depuis plus de 3 jours (menu, tableau de bord).
 - *Rapports* (impression / PDF) : consolidation par unité, par région, par type de bon et par bon ; état du stock et besoins d'achat ; livraisons effectuées ; fiche de stock ; bon de commande.
@@ -164,7 +169,10 @@ L'application est un unique processus Node.js sans étape de compilation. Option
 
 ## 4 quater. Pouvoirs de l'administrateur (modifier / supprimer tout)
 
-Réservé aux comptes **Administrateur** (jamais aux responsables d'agence) :
+Réservé aux comptes **Administrateur**, ou délégué par lui : en cochant « Modifier des saisies » et/ou « Supprimer des saisies »
+(groupe *Corrections*) pour un gestionnaire ou un responsable, celui-ci obtient les boutons Modifier / Supprimer sur ce qu'il a le droit
+de voir, et seulement dans son agence s'il y est rattaché. La suppression des agences, la réinitialisation et la suppression définitive
+depuis la corbeille restent à l'administrateur.
 - **Modifier** : opérations bancaires, ordres de virement, bons de caisse (y compris en journée clôturée), solde initial d'un compte,
   bons de livraison (quantités), entrées en stock et ajustements. Les pièces liées suivent automatiquement (opération ↔ bon de caisse
   ↔ ordre de virement, livraison ↔ mouvement de stock), montant en lettres compris.
@@ -188,7 +196,10 @@ Menu Administration → **Sauvegarde et réinitialisation** (ou bouton rouge « 
 
 ## 4 ter. Utilisateurs
 
-- Deux sortes de comptes : **Administrateur** (toutes les agences, tous les droits) et **Responsable d'agence** (une seule agence).
+- Trois sortes de comptes : **Administrateur** (toutes les agences, tous les droits), **Responsable d'agence** (une seule agence) et
+  **Gestionnaire** (n'est pas responsable d'agence, surtout pour le stock) : rattaché à une agence ou à « toutes les agences », il ne fait
+  que ce que l'administrateur coche — y compris, si l'administrateur le veut, modifier ou supprimer des saisies. Il n'a jamais accès aux
+  comptes utilisateurs, aux agences, aux paramètres ni à la réinitialisation.
 - Pour chaque responsable, l'administrateur coche ce qu'il peut faire (banque, caisse, contrôles, états, prévisions, stock…), avec des modèles prêts à l'emploi (gestion complète, banque, caisse, stock, consultation seule). Les droits s'appliquent immédiatement sur tous ses appareils.
 - Après la création, un récapitulatif (adresse, identifiant, mot de passe) est prêt à être copié et transmis.
 - Suspendre / réactiver en un clic ; mot de passe consultable par l'administrateur ; suppression avec conservation de l'historique.

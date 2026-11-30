@@ -35,7 +35,7 @@ const { dansAgence, vueAgence, migrerAgences } = require('./agences');
 const { createCommandes } = require('./commandes');
 const { createAdmin } = require('./admin');
 
-const VERSION = '2026.11.30-22'; // à chaque livraison : le PC compare avec le serveur en ligne
+const VERSION = '2026.11.30-23'; // à chaque livraison : le PC compare avec le serveur en ligne
 const PORT = Number(process.env.PORT || 3000);
 // Sur un hébergeur (Render, Railway…), le mode cloud est utilisé par défaut.
 const MODE = (process.env.DB_MODE || (process.env.RENDER || process.env.RAILWAY_ENVIRONMENT ? 'cloud' : 'double')).toLowerCase(); // double | cloud | memory
@@ -293,7 +293,7 @@ async function demarrer() {
     for (const c of await store.col('compteurs').find({})) if (new RegExp(re._id.$regex).test(c._id)) await store.col('compteurs').deleteMany({ _id: c._id });
   };
   const admin = createAdmin({
-    store, donnees, svc, broadcast, verifierMdp, version: VERSION,
+    store, donnees, svc, broadcast, droits: { permissionsUtilisateur: (u) => droits.permissionsUtilisateur(u) }, verifierMdp, version: VERSION,
     reinitCompteurs,
     // Possible là où l'on écrit directement dans la base en ligne (pas sur un ordinateur relié par le serveur)
     peutRenumeroter: () => MODE === 'cloud' || !!(synchro && synchro.db && !synchro.parServeur && synchro.enLigne),
@@ -370,7 +370,7 @@ async function demarrer() {
     const ags = await store.col('agences').find({}, { sort: { nom: 1 } });
     const nomAg = (id) => (ags.find((g) => g._id === id) || {}).nom || '';
     return {
-      ...user, roleLibelle: role ? role.nom : user.role,
+      ...user, roleLibelle: role ? role.nom : user.role === 'gestionnaire' ? 'Gestionnaire' : user.role,
       agenceNom: nomAg(user.agenceId), agenceEffective: user.agence, agenceEffectiveNom: nomAg(user.agence),
       agences: ags.map((g) => ({ _id: g._id, code: g.code, nom: g.nom, actif: g.actif !== false })),
     };
@@ -379,7 +379,7 @@ async function demarrer() {
   /* ------------------------------------------------------------ Agences */
   // Les actions qui touchent toute l'entreprise sont réservées aux comptes « toutes agences ».
   const exigerSiege = (user) => {
-    if (user.agenceId) throw new ErreurMetier("Action réservée à l'administration centrale (accès « toutes agences »).", 403);
+    if (user.agenceId || user.role !== 'admin') throw new ErreurMetier("Action réservée à l'administration centrale (accès « toutes agences »).", 403);
   };
   r('GET', '/api/agences', null, async ({ user }) => {
     const ags = await store.col('agences').find({}, { sort: { nom: 1 } });
@@ -465,6 +465,15 @@ async function demarrer() {
   r('POST', '/api/stock/livraisons/:id/signature', 'stock.livrer', ({ user, body, p }) => stock.signerLivraison(user, p.id, body));
   r('POST', '/api/stock/livraisons/:id/annuler', 'stock.corriger', ({ user, body, p }) => stock.annulerLivraison(user, p.id, body));
   r('POST', '/api/stock/entrees', 'stock.entrees', ({ user, body }) => stock.entree(user, body));
+  // Natures et statuts des sorties hors bon : gérés par l'administrateur (contrôle dans le module).
+  r('POST', '/api/stock/natures', 'stock.voir', ({ user, body }) => stock.enregistrerNature(user, body));
+  r('PUT', '/api/stock/natures/:id', 'stock.voir', ({ user, body, p }) => stock.enregistrerNature(user, body, p.id));
+  r('GET', '/api/stock/natures/:id/utilisations', 'stock.voir', ({ p }) => stock.utilisationsNature(p.id));
+  r('POST', '/api/stock/natures/:id/supprimer', 'stock.voir', ({ user, p }) => stock.supprimerNature(user, p.id));
+  r('POST', '/api/stock/statuts-sortie', 'stock.voir', ({ user, body }) => stock.enregistrerStatut(user, body));
+  r('PUT', '/api/stock/statuts-sortie/:id', 'stock.voir', ({ user, body, p }) => stock.enregistrerStatut(user, body, p.id));
+  r('POST', '/api/stock/statuts-sortie/:id/supprimer', 'stock.voir', ({ user, p }) => stock.supprimerStatut(user, p.id));
+  r('POST', '/api/stock/sorties/:id/statut', 'stock.voir', async ({ user, body, p }) => stock.statutSortie(user, p.id, body, (await droits.permissionsUtilisateur(user)).includes('donnees.modifier')));
   r('GET', '/api/stock/sorties', 'stock.voir', ({ q }) => stock.listeSorties(Object.fromEntries(q)));
   r('GET', '/api/stock/sorties/:id', 'stock.voir', ({ p }) => stock.sortieDetail(p.id));
   r('POST', '/api/stock/sorties', 'stock.sorties', ({ user, body }) => stock.sortie(user, body));
@@ -743,11 +752,26 @@ async function demarrer() {
    * La gestion des comptes est réservée à l'administration centrale.
    */
   const nomAgence = async (id) => (id ? ((await store.col('agences').findOne({ _id: id })) || {}).nom || id : 'toutes agences');
+  /*
+   * Trois sortes de comptes :
+   *  - Administrateur : toutes les agences, tous les droits ;
+   *  - Responsable d'agence : rattaché à UNE agence, avec les permissions cochées ;
+   *  - Gestionnaire : n'est pas responsable d'une agence (gestion du stock surtout) ; rattaché à une agence
+   *    ou à toutes, avec exactement les permissions cochées par l'administrateur.
+   */
+  const typeDe = (u) => (u.role === 'admin' ? 'admin' : u.role === 'gestionnaire' ? 'gestionnaire' : 'responsable');
   async function lireAcces(body, existant) {
-    const type = body.type || (body.role ? (body.role === 'admin' ? 'admin' : 'responsable') : (existant && existant.role === 'admin' ? 'admin' : 'responsable'));
+    const type = body.type || (body.role ? (body.role === 'admin' ? 'admin' : 'responsable') : (existant ? typeDe(existant) : 'responsable'));
     if (type === 'admin') return { role: 'admin', agenceId: '', permissions: null };
     let agenceId = body.agenceId !== undefined ? body.agenceId : (existant ? existant.agenceId : '');
-    if (!agenceId) {
+    if (type === 'gestionnaire') {
+      agenceId = agenceId && agenceId !== 'toutes' ? await agenceValide(agenceId) : '';
+      let perms = Array.isArray(body.permissions) ? body.permissions : existant ? await droits.permissionsUtilisateur(existant) : [];
+      perms = CLES_RESPONSABLE.filter((c) => perms.includes(c));
+      if (!perms.length) throw new ErreurMetier('Cochez au moins une permission pour ce gestionnaire.');
+      return { role: 'gestionnaire', agenceId, permissions: perms };
+    }
+    if (!agenceId || agenceId === 'toutes') {
       const actives = (await store.col('agences').find({})).filter((g) => g.actif !== false);
       if (actives.length !== 1) throw new ErreurMetier("Choisissez l'agence du responsable.");
       agenceId = actives[0]._id;
@@ -765,7 +789,7 @@ async function demarrer() {
   r('GET', '/api/utilisateurs', 'utilisateurs.gerer', async ({ user }) => {
     exigerSiege(user);
     const us = await donnees.col('utilisateurs').find({ supprime: { $ne: true } }, { sort: { nom: 1 } });
-    return Promise.all(us.map(async (u) => ({ ...sansSecret(u), type: u.role === 'admin' ? 'admin' : 'responsable', permissionsEffectives: await droits.permissionsUtilisateur(u) })));
+    return Promise.all(us.map(async (u) => ({ ...sansSecret(u), type: typeDe(u), permissionsEffectives: await droits.permissionsUtilisateur(u) })));
   });
   r('GET', '/api/permissions/responsable', null, async () => PERMISSIONS.filter((x) => CLES_RESPONSABLE.includes(x.cle)));
   r('POST', '/api/utilisateurs', 'utilisateurs.gerer', async ({ user, body }) => {
@@ -788,7 +812,7 @@ async function demarrer() {
       throw e;
     }
     await svc.audit(donnees, user, 'Accès accordé (utilisateur créé)', identifiant,
-      acces.role === 'admin' ? 'Administrateur (toutes agences)' : `Responsable d'agence – ${await nomAgence(acces.agenceId)} – ${libellesPerms(acces.permissions)}`);
+      acces.role === 'admin' ? 'Administrateur (toutes agences)' : `${acces.role === 'gestionnaire' ? 'Gestionnaire' : "Responsable d'agence"} – ${await nomAgence(acces.agenceId)} – ${libellesPerms(acces.permissions)}`);
     return { ok: true, _id, identifiant };
   });
   r('PUT', '/api/utilisateurs/:id', 'utilisateurs.gerer', async ({ user, body, p }) => {
@@ -821,7 +845,7 @@ async function demarrer() {
     if (!Object.keys(maj).length) return { ok: true };
     await donnees.col('utilisateurs').updateOne({ _id: u._id }, { $set: maj });
     const quoi = [
-      maj.role && (maj.role === 'admin' ? 'devient administrateur' : "devient responsable d'agence"),
+      maj.role && (maj.role === 'admin' ? 'devient administrateur' : maj.role === 'gestionnaire' ? 'devient gestionnaire' : "devient responsable d'agence"),
       maj.agenceId !== undefined && `agence → ${await nomAgence(maj.agenceId)}`,
       maj.permissions && `permissions → ${libellesPerms(maj.permissions)}`,
       maj.actif === false && 'accès suspendu', maj.actif === true && 'accès rétabli', body.motDePasse && 'mot de passe redéfini',

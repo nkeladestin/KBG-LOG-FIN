@@ -33,9 +33,22 @@ const TYPES_MVT = {
 // Natures de sortie hors bon de commande (« Autre » demande une précision).
 const NATURES_SORTIE = ['Prêt', 'Don', 'Consommation interne', 'Dotation exceptionnelle', 'Échantillon / dégustation', 'Remplacement', 'Autre'];
 
+
 const q3 = (x) => Math.round(Number(x) * 1000) / 1000;
 const r2 = (x) => Math.round(Number(x) * 100) / 100;
 const norm = (s) => String(s || '').normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
+/*
+ * Natures et statuts des sorties hors bon : modifiables par l'administrateur (ajout, modification, suppression).
+ * Nature : « pret » = les articles doivent revenir (date de retour, retours, alerte de retard) ; « precision » = un texte libre est demandé.
+ * Statut : posé à la main par l'administrateur sur une sortie ; « termine » = le dossier est clos (plus de retour attendu ni d'alerte).
+ */
+const idNature = (nom) => `nat-${norm(nom).replace(/ /g, '-')}`;
+const NATURES_DEFAUT = NATURES_SORTIE.map((nom, i) => ({ _id: idNature(nom), nom, pret: nom === 'Prêt', precision: nom === 'Autre', ordre: i }));
+const STATUTS_DEFAUT = [
+  { _id: 'sts-relance', nom: 'Relancé / en attente', termine: false, ordre: 0 },
+  { _id: 'sts-regularise', nom: 'Régularisé', termine: true, ordre: 1 },
+  { _id: 'sts-perdu', nom: 'Perdu / non rendu (clos)', termine: true, ordre: 2 },
+];
 
 function createCommandes({ store, donnees, svc, broadcast }) {
   const { ErreurMetier, texte, exigerDate, audit, prochainNumero } = svc;
@@ -56,6 +69,12 @@ function createCommandes({ store, donnees, svc, broadcast }) {
     for (const [i, [_id, nom, nature]] of TYPES_DEFAUT.entries()) {
       if (!(await store.col('cmd_types').findOne({ _id }))) await store.col('cmd_types').updateOne({ _id }, { $set: { nom, nature, ordre: i, actif: true, semence: true } }, { upsert: true });
     }
+    if (!(await store.col('cmd_natures').countDocuments({}))) {
+      for (const n of NATURES_DEFAUT) await store.col('cmd_natures').updateOne({ _id: n._id }, { $set: { ...n, actif: true, semence: true } }, { upsert: true });
+    }
+    if (!(await store.col('cmd_statuts_sortie').countDocuments({}))) {
+      for (const x of STATUTS_DEFAUT) await store.col('cmd_statuts_sortie').updateOne({ _id: x._id }, { $set: { ...x, actif: true, semence: true } }, { upsert: true });
+    }
     if (!(await store.col('cmd_articles').countDocuments({}))) {
       for (const [i, [designation, conditionnement, unite]] of ARTICLES_DEFAUT.entries()) {
         await store.col('cmd_articles').updateOne({ _id: `art-${norm(designation).replace(/ /g, '-')}` }, { $set: { designation, conditionnement, unite, prixUnitaire: 0, seuilMin: 0, ordre: i, actif: true, semence: true } }, { upsert: true });
@@ -67,7 +86,13 @@ function createCommandes({ store, donnees, svc, broadcast }) {
   const regions = async () => (await store.col('cmd_regions').find({})).sort(tri);
   const unites = async () => (await store.col('cmd_unites').find({})).sort((a, b) => String(a.nom).localeCompare(String(b.nom), 'fr'));
   const types = async () => (await store.col('cmd_types').find({})).sort(tri);
-  const referentiel = async () => ({ articles: await articles(), regions: await regions(), unites: await unites(), types: await types(), typesMouvement: TYPES_MVT, naturesSortie: NATURES_SORTIE });
+  const natures = async () => (await store.col('cmd_natures').find({})).sort(tri);
+  const statutsSortie = async () => (await store.col('cmd_statuts_sortie').find({})).sort(tri);
+  const referentiel = async () => {
+    const nats = await natures();
+    return { articles: await articles(), regions: await regions(), unites: await unites(), types: await types(), typesMouvement: TYPES_MVT,
+      natures: nats, naturesSortie: nats.filter((n) => n.actif !== false).map((n) => n.nom), statutsSortie: await statutsSortie() };
+  };
 
   async function enregistrer(col, user, id, doc, libelle, unique) {
     const tous = await store.col(col).find({});
@@ -150,6 +175,78 @@ function createCommandes({ store, donnees, svc, broadcast }) {
     const doc = { nom: texte(body.nom, 80), nature: body.nature === 'mensuel' ? 'mensuel' : 'temporaire', actif: body.actif !== false };
     if (!doc.nom) throw new ErreurMetier('Nom du type de bon obligatoire.');
     return enregistrer('cmd_types', user, id, doc, 'Type de bon', (x) => x.nom);
+  }
+
+  /* -------------------------------- Natures et statuts des sorties (administrateur) */
+  const exigerAdministrateur = (user) => { if (!user || user.role !== 'admin') throw new ErreurMetier("Réservé à l'administrateur.", 403); };
+  async function sortiesToutes() { return (await store.col('cmd_mouvements').find({})).filter((m) => m.type === 'sortie'); }
+  async function utilisationsNature(id) {
+    const n = await store.col('cmd_natures').findOne({ _id: id });
+    return { sorties: (await sortiesToutes()).filter((m) => m.natureId === id || (!m.natureId && n && m.nature === n.nom)).length };
+  }
+  async function enregistrerNature(user, body, id) {
+    exigerAdministrateur(user);
+    const doc = { nom: texte(body.nom, 80), pret: !!body.pret, precision: !!body.precision, actif: body.actif !== false };
+    if (!doc.nom) throw new ErreurMetier('Nom de la nature obligatoire.');
+    if (doc.actif === false || id) {
+      const autres = (await natures()).filter((x) => x._id !== id && x.actif !== false);
+      if (!autres.length && doc.actif === false) throw new ErreurMetier('Gardez au moins une nature de sortie active.');
+    }
+    return enregistrer('cmd_natures', user, id, doc, 'Nature de sortie', (x) => x.nom);
+  }
+  async function supprimerNature(user, id) {
+    exigerAdministrateur(user);
+    const n = await store.col('cmd_natures').findOne({ _id: id });
+    if (!n) throw new ErreurMetier('Nature introuvable.', 404);
+    const u = await utilisationsNature(id);
+    if (u.sorties) throw Object.assign(new ErreurMetier(`La nature « ${n.nom} » ne peut pas être supprimée : ${u.sorties} sortie(s) l'utilisent (traçabilité). Désactivez-la plutôt : elle ne sera plus proposée pour les nouvelles sorties.`), { code: 'nature-utilisee' });
+    if (!(await natures()).some((x) => x._id !== id && x.actif !== false)) throw new ErreurMetier('Gardez au moins une nature de sortie active.');
+    await store.col('cmd_natures').deleteMany({ _id: id });
+    await audit(donnees, user, 'Stock : nature de sortie supprimée', n.nom);
+    notifier('cmd_natures');
+    return { ok: true };
+  }
+  async function enregistrerStatut(user, body, id) {
+    exigerAdministrateur(user);
+    const doc = { nom: texte(body.nom, 80), termine: !!body.termine, actif: body.actif !== false };
+    if (!doc.nom) throw new ErreurMetier('Nom du statut obligatoire.');
+    return enregistrer('cmd_statuts_sortie', user, id, doc, 'Statut de sortie', (x) => x.nom);
+  }
+  async function supprimerStatut(user, id) {
+    exigerAdministrateur(user);
+    const t = await store.col('cmd_statuts_sortie').findOne({ _id: id });
+    if (!t) throw new ErreurMetier('Statut introuvable.', 404);
+    const n = (await sortiesToutes()).filter((m) => m.statutId === id).length;
+    if (n) throw Object.assign(new ErreurMetier(`Le statut « ${t.nom} » ne peut pas être supprimé : ${n} sortie(s) l'ont (traçabilité). Désactivez-le plutôt, ou changez d'abord le statut de ces sorties.`), { code: 'statut-utilise' });
+    await store.col('cmd_statuts_sortie').deleteMany({ _id: id });
+    await audit(donnees, user, 'Stock : statut de sortie supprimé', t.nom);
+    notifier('cmd_statuts_sortie');
+    return { ok: true };
+  }
+  /** Statut posé à la main sur une sortie (administrateur, ou utilisateur ayant le droit « Modifier des saisies »). Vide = statut automatique. */
+  async function statutSortie(user, id, body, peutModifier) {
+    if (!(user && user.role === 'admin') && !peutModifier) throw new ErreurMetier("Changer le statut d'une sortie est réservé à l'administrateur (ou à un utilisateur autorisé à modifier les saisies).", 403);
+    const sId = texte(body.statutId, 60);
+    const note = texte(body.note, 300);
+    const r = await donnees.tx(async (ctx) => {
+      const s = await ctx.col('cmd_mouvements').findOne({ _id: id });
+      if (!s || s.type !== 'sortie') throw new ErreurMetier('Sortie introuvable.', 404);
+      if (s.annulePar) throw new ErreurMetier('Cette sortie est annulée.');
+      let st = null;
+      if (sId) {
+        st = await store.col('cmd_statuts_sortie').findOne({ _id: sId });
+        if (!st) throw new ErreurMetier('Statut inconnu : rechargez la page.');
+        if (st.actif === false && s.statutId !== sId) throw new ErreurMetier('Ce statut est désactivé.');
+      }
+      const avant = s.statutNom || 'automatique';
+      await ctx.col('cmd_mouvements').updateOne({ _id: id }, { $set: st
+        ? { statutId: st._id, statutNom: st.nom, statutTermine: !!st.termine, statutNote: note, statutPar: user.identifiant, statutLe: now() }
+        : { statutId: '', statutNom: '', statutTermine: false, statutNote: note, statutPar: user.identifiant, statutLe: now() } });
+      await audit(ctx, user, 'Stock : statut de sortie modifié', s.bonSortieNumero, `${avant} → ${st ? st.nom : 'automatique'}${note ? ` – ${note}` : ''}`);
+      return { ok: true };
+    });
+    notifier('cmd_mouvements');
+    return r;
   }
 
   /* ================================================= Calculs de stock */
@@ -551,17 +648,19 @@ function createCommandes({ store, donnees, svc, broadcast }) {
   async function sortie(user, body) {
     const ag = exigerAgence();
     const date = exigerDate(body.date);
-    const nature = NATURES_SORTIE.includes(body.nature) ? body.nature : null;
-    if (!nature) throw new ErreurMetier('Choisissez la nature de la sortie (prêt, don, consommation interne…).');
+    const nats = await natures();
+    const nat = (body.natureId && nats.find((n) => n._id === body.natureId)) || (!body.natureId && body.nature ? nats.find((n) => n.nom === body.nature) : null);
+    if (!nat || nat.actif === false) throw new ErreurMetier('Choisissez la nature de la sortie (prêt, don, consommation interne…).');
+    const nature = nat.nom;
     const precision = texte(body.precision, 120);
-    if (nature === 'Autre' && !precision) throw new ErreurMetier('Précisez la nature de la sortie.');
+    if (nat.precision && !precision) throw new ErreurMetier('Précisez la nature de la sortie.');
     const beneficiaire = texte(body.beneficiaire, 160);
     if (!beneficiaire) throw new ErreurMetier('Indiquez le bénéficiaire (personne, service ou organisme qui reçoit les articles).');
     const motif = texte(body.motif, 500);
     if (!motif) throw new ErreurMetier('Indiquez le motif de la sortie.');
     let unite = null;
     if (body.uniteId) { unite = await store.col('cmd_unites').findOne({ _id: texte(body.uniteId, 60) }); if (!unite) throw new ErreurMetier('Unité inconnue : rechargez la page.'); }
-    const dateRetour = nature === 'Prêt' ? exigerDate(body.dateRetourPrevue, 'date de retour prévue') : '';
+    const dateRetour = nat.pret ? exigerDate(body.dateRetourPrevue, 'date de retour prévue') : '';
     if (dateRetour && dateRetour < date) throw new ErreurMetier('La date de retour prévue doit suivre la date de sortie.');
     const arts = new Map((await articles()).map((a) => [a._id, a]));
     const demandes = (Array.isArray(body.lignes) ? body.lignes : []).filter((x) => x && x.articleId && Number(x.quantite) > 0);
@@ -578,19 +677,20 @@ function createCommandes({ store, donnees, svc, broadcast }) {
       });
       const bonSortieNumero = await prochainNumero(ctx, 'BSO', date);
       const mvt = await ctx.col('cmd_mouvements').insertOne({
-        numero: await prochainNumero(ctx, 'MV', date), type: 'sortie', date, bonSortieNumero, nature, precision, beneficiaire,
+        numero: await prochainNumero(ctx, 'MV', date), type: 'sortie', date, bonSortieNumero, natureId: nat._id, nature, estPret: !!nat.pret, avecPrecision: !!nat.precision, precision: nat.precision ? precision : '', beneficiaire,
         fonction: texte(body.fonction, 120), telephone: texte(body.telephone, 40), document: texte(body.document, 80),
         ...(unite ? { uniteId: unite._id, uniteNom: unite.nom, regionId: unite.regionId } : {}),
         motif, dateRetourPrevue: dateRetour, observations: texte(body.observations, 500), lignes,
-        libelle: `${nature === 'Autre' ? precision : nature} – ${beneficiaire}`, ...trace(user),
+        libelle: `${nat.precision ? `${nature} : ${precision}` : nature} – ${beneficiaire}`, ...trace(user),
       });
-      await audit(ctx, user, 'Stock : sortie hors bon de commande', bonSortieNumero, `${nature === 'Autre' ? precision : nature} – ${beneficiaire} – ${lignes.map((l) => `${-l.quantite} ${l.designation}`).join(', ')} – ${motif}`);
+      await audit(ctx, user, 'Stock : sortie hors bon de commande', bonSortieNumero, `${nat.precision ? `${nature} : ${precision}` : nature} – ${beneficiaire} – ${lignes.map((l) => `${-l.quantite} ${l.designation}`).join(', ')} – ${motif}`);
       return mvt;
     });
     notifier('cmd_mouvements');
     return r;
   }
 
+  const estPret = (s) => (s.estPret !== undefined ? !!s.estPret : s.nature === 'Prêt');
   /** État d'un prêt : prêté, rendu, reste à rendre par article (retours non annulés). */
   function etatPret(s, retours) {
     const rendu = {};
@@ -599,15 +699,21 @@ function createCommandes({ store, donnees, svc, broadcast }) {
     const reste = q3(lignes.reduce((a, l) => a + l.reste, 0));
     const toutRendu = q3(lignes.reduce((a, l) => a + l.rendu, 0));
     const auj = new Date().toISOString().slice(0, 10);
-    const statut = s.annulePar ? 'annulee' : s.nature !== 'Prêt' ? 'sortie' : reste <= 0 ? 'rendu' : (s.dateRetourPrevue && s.dateRetourPrevue < auj) ? 'retard' : toutRendu > 0 ? 'partiel' : 'en_pret';
-    return { lignesPret: lignes, resteARendre: reste, statut };
+    const pret = estPret(s);
+    const auto = s.annulePar ? 'annulee' : !pret ? 'sortie' : reste <= 0 ? 'rendu' : s.statutTermine ? 'clos' : (s.dateRetourPrevue && s.dateRetourPrevue < auj) ? 'retard' : toutRendu > 0 ? 'partiel' : 'en_pret';
+    // Libellé de la nature : « Autre : transfert… » ; ancien enregistrement (« Autre » + précision) affiché comme avant.
+    const natureLib = s.precision ? (s.avecPrecision ? `${s.nature} : ${s.precision}` : s.precision) : s.nature;
+    return { lignesPret: lignes, resteARendre: reste, statut: auto, estPret: pret, natureLib,
+      statutManuel: s.statutId && !s.annulePar ? { _id: s.statutId, nom: s.statutNom, termine: !!s.statutTermine, note: s.statutNote || '' } : null,
+      peutRendre: pret && !s.annulePar && reste > 0 && !s.statutTermine };
   }
   async function listeSorties(f = {}) {
     const tous = await donnees.col('cmd_mouvements').find({});
     const retours = tous.filter((m) => m.type === 'retour');
-    return tous.filter((m) => m.type === 'sortie' && (!f.debut || m.date >= f.debut) && (!f.fin || m.date <= f.fin) && (!f.nature || m.nature === f.nature))
+    return tous.filter((m) => m.type === 'sortie' && (!f.debut || m.date >= f.debut) && (!f.fin || m.date <= f.fin) && (!f.nature || m.nature === f.nature || m.natureId === f.nature))
       .map((m) => ({ ...m, ...etatPret(m, retours), retours: retours.filter((r) => r.sortieId === m._id).map((r) => ({ _id: r._id, numero: r.numero, date: r.date, annulePar: r.annulePar || null, lignes: r.lignes })) }))
-      .filter((m) => !f.statut || (f.statut === 'prets' ? ['en_pret', 'partiel', 'retard'].includes(m.statut) : m.statut === f.statut))
+      .filter((m) => !f.statut || (f.statut === 'prets' ? ['en_pret', 'partiel', 'retard'].includes(m.statut)
+        : f.statut.startsWith('m:') ? !!m.statutManuel && m.statutManuel._id === f.statut.slice(2) : m.statut === f.statut))
       .sort((a, b) => b.date.localeCompare(a.date) || b.numero.localeCompare(a.numero));
   }
   async function sortieDetail(id) {
@@ -623,8 +729,9 @@ function createCommandes({ store, donnees, svc, broadcast }) {
     const r = await donnees.tx(async (ctx) => {
       const s = await ctx.col('cmd_mouvements').findOne({ _id: id });
       if (!s || s.type !== 'sortie') throw new ErreurMetier('Sortie introuvable.', 404);
-      if (s.nature !== 'Prêt') throw new ErreurMetier("Seul un prêt peut faire l'objet d'un retour. Pour une autre sortie, annulez-la ou faites une entrée en stock.");
+      if (!estPret(s)) throw new ErreurMetier("Seul un prêt peut faire l'objet d'un retour. Pour une autre sortie, annulez-la ou faites une entrée en stock.");
       if (s.annulePar) throw new ErreurMetier('Cette sortie est annulée.');
+      if (s.statutTermine) throw new ErreurMetier(`Ce prêt est clos (statut « ${s.statutNom} ») : l'administrateur doit d'abord remettre un statut non clos.`);
       if (date < s.date) throw new ErreurMetier('La date de retour ne peut pas précéder la date du prêt.');
       const e = etatPret(s, (await ctx.col('cmd_mouvements').find({ sortieId: id })).filter((x) => x.type === 'retour'));
       const lignes = [];
@@ -812,7 +919,7 @@ function createCommandes({ store, donnees, svc, broadcast }) {
     initialiser, referentiel, articles, enregistrerArticle, supprimerArticle, utilisationsArticle, enregistrerRegion, enregistrerUnite, enregistrerType, supprimerType, utilisationsType,
     creerBon, modifierBon, changerStatutBon, listeBons, bon,
     preparerLivraison, livrer, signerLivraison, annulerLivraison, listeLivraisons, livraison,
-    entree, annulerEntree, ajuster, sortie, listeSorties, sortieDetail, retourPret, NATURES_SORTIE, listeMouvements, mouvement, situation, alertes, consolidation,
+    entree, annulerEntree, ajuster, sortie, listeSorties, sortieDetail, retourPret, NATURES_SORTIE, enregistrerNature, supprimerNature, utilisationsNature, enregistrerStatut, supprimerStatut, statutSortie, listeMouvements, mouvement, situation, alertes, consolidation,
     effacerAncienStock, ANCIENNES, TYPES_MVT,
   };
 }
