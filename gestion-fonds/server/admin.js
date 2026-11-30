@@ -98,6 +98,8 @@ function createAdmin({ store, donnees, svc, broadcast, verifierMdp, version = ''
         }
         // L'annulation d'une entrée ou d'un ajustement disparaît avec lui
         for (const m of await col('cmd_mouvements').find({ annuleMouvementId: d._id })) if (!r.some(([, x]) => x._id === m._id)) r.push(['cmd_mouvements', m]);
+        // Une sortie hors bon emporte ses retours de prêt (et leurs annulations)
+        if (d.type === 'sortie') for (const m of await col('cmd_mouvements').find({ sortieId: d._id })) if (!r.some(([, x]) => x._id === m._id)) r.push(['cmd_mouvements', m]);
         return r;
       },
     },
@@ -257,11 +259,26 @@ function createAdmin({ store, donnees, svc, broadcast, verifierMdp, version = ''
     'stock-mouvement': {
       async champs(m) {
         if (m.type === 'livraison') throw new ErreurMetier('Une livraison se modifie depuis son bon de livraison (menu Livraisons).');
+        if (m.type === 'sortie') {
+          return [champDate('date', 'Date', m.date), champTexte('beneficiaire', 'Bénéficiaire', m.beneficiaire, 160), champTexte('motif', 'Motif', m.motif, 500),
+            champTexte('document', 'Pièce / référence', m.document, 80), ...(m.nature === 'Prêt' ? [champDate('dateRetourPrevue', 'Retour prévu le', m.dateRetourPrevue)] : []),
+            ...m.lignes.map((x, i) => ({ ...champMontant(`q${i}`, `${x.designation} (quantité sortie)`, -x.quantite), zero: true }))];
+        }
         return [champDate('date', 'Date', m.date), ...(m.type === 'entree' ? [champTexte('fournisseur', 'Fournisseur', m.fournisseur, 160), champTexte('document', 'Pièce', m.document, 80)] : [champTexte('motif', 'Motif', m.motif, 300)]),
           ...m.lignes.map((x, i) => ({ ...champMontant(`q${i}`, `${x.designation} (quantité${m.type === 'entree' ? '' : ', négatif = sortie'})`, x.quantite), zero: true, signe: m.type !== 'entree' })),
           ...(m.type === 'entree' ? m.lignes.map((x, i) => ({ ...champMontant(`p${i}`, `${x.designation} (prix unitaire)`, x.prixUnitaire ?? ''), zero: true })) : [])];
       },
       async appliquer(user, m, v) {
+        if (m.type === 'sortie') {
+          const lignes = m.lignes.map((x, i) => { const q = q3(String(v[`q${i}`] ?? -x.quantite).replace(',', '.')); if (!Number.isFinite(q) || q < 0) throw new ErreurMetier('Quantité invalide.'); return { ...x, quantite: -q }; }).filter((x) => x.quantite !== 0);
+          if (!lignes.length) throw new ErreurMetier('Toutes les quantités sont à zéro : supprimez plutôt la sortie.');
+          const nouv = { date: lireDate(v.date, 'Date'), beneficiaire: texte(v.beneficiaire, 160), motif: texte(v.motif, 500), document: texte(v.document, 80), ...(m.nature === 'Prêt' ? { dateRetourPrevue: lireDate(v.dateRetourPrevue, 'Retour prévu le') } : {}) };
+          if (!nouv.beneficiaire) throw new ErreurMetier('Bénéficiaire obligatoire.');
+          await col('cmd_mouvements').updateOne({ _id: m._id }, { $set: { ...nouv, lignes, libelle: `${m.nature === 'Autre' ? m.precision : m.nature} – ${nouv.beneficiaire}`, modifieLe: now(), modifiePar: user.identifiant } });
+          const ch = diff(m, nouv, Object.keys(nouv));
+          m.lignes.forEach((x) => { const n = lignes.find((y) => y.articleId === x.articleId); if (!n || n.quantite !== x.quantite) ch.push(`${x.designation} : ${-x.quantite} → ${n ? -n.quantite : 0}`); });
+          return { cible: m.bonSortieNumero || m.numero, changements: ch, cols: ['cmd_mouvements'] };
+        }
         const lignes = m.lignes.map((x, i) => {
           const q = q3(String(v[`q${i}`] ?? x.quantite).replace(',', '.'));
           if (!Number.isFinite(q)) throw new ErreurMetier('Quantité invalide.');
@@ -331,7 +348,7 @@ function createAdmin({ store, donnees, svc, broadcast, verifierMdp, version = ''
   const CATEGORIES = {
     tresorerie: { nom: 'Banque et caisse', detail: 'opérations bancaires, ordres de virement, bons de caisse, clôtures, PV de contrôle', cols: ['operations', 'ordres', 'bons', 'clotures', 'pv'], prefixes: ['BQ', 'OV', 'BEC', 'BSC', 'PV'], defaut: true },
     previsions: { nom: 'Prévisions de trésorerie', detail: 'montants prévus par mois', cols: ['previsions'], defaut: true },
-    stock: { nom: 'Stock', detail: 'bons de commande, livraisons, entrées, inventaires, mouvements', cols: ['cmd_bons', 'cmd_livraisons', 'cmd_mouvements'], prefixes: ['BC', 'BL', 'MV'], defaut: true },
+    stock: { nom: 'Stock', detail: 'bons de commande, livraisons, entrées, sorties hors bon, inventaires, mouvements', cols: ['cmd_bons', 'cmd_livraisons', 'cmd_mouvements'], prefixes: ['BC', 'BL', 'MV', 'BSO'], defaut: true },
     corbeille: { nom: 'Corbeille', detail: 'éléments supprimés en attente', cols: ['corbeille'], defaut: true },
     comptes: { nom: 'Comptes bancaires et fournisseurs', detail: 'fiches des comptes (soldes initiaux) et des fournisseurs', cols: ['comptes', 'fournisseurs'], defaut: false },
     referentiel: { nom: 'Régions, unités, articles et types de bons', detail: 'les articles et types de bons par défaut sont recréés', cols: ['cmd_regions', 'cmd_unites', 'cmd_articles', 'cmd_types'], defaut: false },

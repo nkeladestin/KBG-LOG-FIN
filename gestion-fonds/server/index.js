@@ -35,7 +35,7 @@ const { dansAgence, vueAgence, migrerAgences } = require('./agences');
 const { createCommandes } = require('./commandes');
 const { createAdmin } = require('./admin');
 
-const VERSION = '2026.11.20-21'; // à chaque livraison : le PC compare avec le serveur en ligne
+const VERSION = '2026.11.30-22'; // à chaque livraison : le PC compare avec le serveur en ligne
 const PORT = Number(process.env.PORT || 3000);
 // Sur un hébergeur (Render, Railway…), le mode cloud est utilisé par défaut.
 const MODE = (process.env.DB_MODE || (process.env.RENDER || process.env.RAILWAY_ENVIRONMENT ? 'cloud' : 'double')).toLowerCase(); // double | cloud | memory
@@ -465,6 +465,10 @@ async function demarrer() {
   r('POST', '/api/stock/livraisons/:id/signature', 'stock.livrer', ({ user, body, p }) => stock.signerLivraison(user, p.id, body));
   r('POST', '/api/stock/livraisons/:id/annuler', 'stock.corriger', ({ user, body, p }) => stock.annulerLivraison(user, p.id, body));
   r('POST', '/api/stock/entrees', 'stock.entrees', ({ user, body }) => stock.entree(user, body));
+  r('GET', '/api/stock/sorties', 'stock.voir', ({ q }) => stock.listeSorties(Object.fromEntries(q)));
+  r('GET', '/api/stock/sorties/:id', 'stock.voir', ({ p }) => stock.sortieDetail(p.id));
+  r('POST', '/api/stock/sorties', 'stock.sorties', ({ user, body }) => stock.sortie(user, body));
+  r('POST', '/api/stock/sorties/:id/retour', 'stock.sorties', ({ user, body, p }) => stock.retourPret(user, p.id, body));
   r('POST', '/api/stock/ajustements', 'stock.corriger', ({ user, body }) => stock.ajuster(user, body));
   r('POST', '/api/stock/mouvements/:id/annuler', 'stock.corriger', ({ user, body, p }) => stock.annulerEntree(user, p.id, body));
   r('GET', '/api/stock/mouvements', 'stock.voir', ({ q }) => stock.listeMouvements(Object.fromEntries(q)));

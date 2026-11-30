@@ -6,7 +6,8 @@
 const CM = { ref: { articles: [], regions: [], unites: [], types: [], typesMouvement: {} } };
 const ETATS_BON = { a_livrer: ['À livrer', 'warn'], partiel: ['Livraison partielle', 'int'], livre: ['Entièrement livré', 'in'], cloture: ['Clôturé', ''], annule: ['Annulé', 'out'] };
 const STATUTS_BL = { a_signer: ['À faire signer', 'warn'], signe: ['Signé', 'in'], annule: ['Annulé', 'out'] };
-const BADGE_MVT = { entree: 'in', livraison: 'out', ajustement: 'warn', annulation: '' };
+const BADGE_MVT = { entree: 'in', livraison: 'out', sortie: 'out', retour: 'in', ajustement: 'warn', annulation: '' };
+const STATUTS_SORTIE = { sortie: ['Sortie définitive', ''], en_pret: ['Prêt en cours', 'int'], partiel: ['Prêt partiellement rendu', 'warn'], retard: ['Retour en retard', 'out'], rendu: ['Prêt entièrement rendu', 'in'], annulee: ['Annulée', ''] };
 // Articles proposés par défaut dans un nouveau bon (colonnes habituelles des bons de vivres).
 const COLONNES_DEFAUT = ['Riz', 'Farine de maïs', 'Farine de manioc', 'Farine bouillie', 'Haricot', 'Poisson salé', 'Viande', 'Huile végétale', 'Sel', 'Tomate', 'Oignon'];
 
@@ -54,6 +55,7 @@ function banniereAlertes(a) {
       ${a.reappro.map((x) => `<span class="puce">${consolideStock() ? `${esc(nomAgenceId(x.agenceId))} · ` : ''}<b>${esc(x.designation)}</b> : acheter ${nq(x.besoin)} ${esc(x.unite)} <small>(stock ${nq(x.stock)}, reste à livrer ${nq(x.reste)})</small></span>`).join('')}</div>`);
   }
   if (a.seuil.length) r.push(`<div class="card alerte-stock"><b>Stock sous le minimum</b> : ${a.seuil.map((x) => `<span class="puce">${esc(x.designation)} ${nq(x.stock)} / min ${nq(x.seuilMin)} ${esc(x.unite)}</span>`).join('')}</div>`);
+  if (a.pretsEnRetard && a.pretsEnRetard.length) r.push(`<div class="card alerte-stock"><b>${a.pretsEnRetard.length} prêt(s) d'articles en retard de retour</b> : ${a.pretsEnRetard.map((x) => `<span class="puce">${esc(x.bonSortieNumero)} · ${esc(x.beneficiaire)} · prévu le ${fd(x.dateRetourPrevue)}</span>`).join('')} <a href="#/sorties-stock?statut=prets">Voir</a></div>`);
   if (a.nonSignesAnciens) r.push(`<div class="card alerte-stock"><b>${a.nonSignesAnciens} bon(s) de livraison</b> de plus de 3 jours ne sont toujours pas signés par l'unité. <a href="#/livraisons?statut=a_signer">Voir</a></div>`);
   return r.join('');
 }
@@ -67,7 +69,7 @@ PAGES.stock = {
     CM.alertes = al;
     const k = (lbl, val, sub, cls = '') => `<div class="kpi ${cls}"><div class="lbl">${lbl}</div><div class="val">${val}</div><div class="sub">${sub}</div></div>`;
     return `${tete('Situation du stock', `${esc(nomAgenceVue())} · stock physique, reste à livrer aux unités et besoins d'achat, en temps réel`,
-      `<span class="actions"><button class="btn primary" data-perm="stock.livrer" data-action="cmd-livrer">Livrer une unité</button><button class="btn" data-perm="stock.entrees" data-action="cmd-entree">+ Entrée en stock</button><button class="btn" data-perm="stock.corriger" data-action="cmd-inventaire">Inventaire</button><a class="btn" data-perm="stock.referentiel" href="#/referentiel-stock?onglet=articles">Articles</a></span>`)}
+      `<span class="actions"><button class="btn primary" data-perm="stock.livrer" data-action="cmd-livrer">Livrer une unité</button><button class="btn" data-perm="stock.entrees" data-action="cmd-entree">+ Entrée en stock</button><button class="btn" data-perm="stock.sorties" data-action="cmd-sortie">Sortie hors bon</button><button class="btn" data-perm="stock.corriger" data-action="cmd-inventaire">Inventaire</button><a class="btn" data-perm="stock.referentiel" href="#/referentiel-stock?onglet=articles">Articles</a></span>`)}
     ${banniereAlertes(al)}
     <div class="kpis">
       ${k('Bons de commande en cours', bons.length, `${bons.filter((b) => b.etat === 'partiel').length} en livraison partielle · <a href="#/bons-commande">Voir</a>`, 'main')}
@@ -544,7 +546,7 @@ PAGES['mouvements-stock'] = {
     : `<td><small>${m.lignes.map((l) => `${l.quantite > 0 ? '+' : ''}${nq(l.quantite)} ${esc(l.designation)}`).join('<br>')}</small></td>`}
         <td><small>${esc(m.nomCreateur)}<br>${fdt(m.creeLe)}</small></td>
         <td class="nowrap"><button class="btn sm" data-action="cmd-mvt-voir" data-id="${m._id}">Voir</button>
-          ${['entree', 'ajustement'].includes(m.type) && !m.annulePar ? `<button class="btn sm danger" data-perm="stock.corriger" data-action="cmd-mvt-annuler" data-id="${m._id}" data-num="${esc(m.numero)}">Annuler</button>` : ''}${btnAdmin('stock-mouvement', m._id, { modif: m.type !== 'livraison' })}</td></tr>`).join('') || vide(fiche ? 10 : 8, 'Aucun mouvement sur la période.')}</tbody>
+          ${['entree', 'ajustement', 'sortie', 'retour'].includes(m.type) && !m.annulePar ? `<button class="btn sm danger" data-perm="stock.corriger" data-action="cmd-mvt-annuler" data-id="${m._id}" data-num="${esc(m.numero)}">Annuler</button>` : ''}${btnAdmin('stock-mouvement', m._id, { modif: m.type !== 'livraison' })}</td></tr>`).join('') || vide(fiche ? 10 : 8, 'Aucun mouvement sur la période.')}</tbody>
     </table></div></div>`;
   },
   mount(root) {
@@ -556,9 +558,15 @@ function objetMouvement(m) {
   if (m.type === 'livraison') return `${esc(m.uniteNom)} – BL ${esc(m.livraisonNumero)}<br><small class="muted">Bon ${esc(m.bonReference)} · ${esc(m.edition || '')}</small>`;
   if (m.type === 'entree') return `${esc(m.fournisseur || 'Entrée')}${m.document ? ` – ${esc(m.document)}` : ''}${m.bonReference ? `<br><small class="muted">pour le bon ${esc(m.bonReference)}</small>` : ''}`;
   if (m.type === 'annulation') return `${esc(m.libelle)}<br><small class="muted">${esc(m.motif || '')}</small>`;
+  if (m.type === 'sortie') return `<b>${esc(m.nature === 'Autre' ? m.precision : m.nature)}</b> – ${esc(m.beneficiaire)}${m.uniteNom ? ` (${esc(m.uniteNom)})` : ''} · BSO ${esc(m.bonSortieNumero)}<br><small class="muted">${esc(m.motif || '')}</small>`;
+  if (m.type === 'retour') return `${esc(m.libelle)}${m.rendPar ? `<br><small class="muted">rendu par ${esc(m.rendPar)}</small>` : ''}`;
   return `${esc(m.motif || m.libelle || '')}`;
 }
-ACTIONS['cmd-mvt-voir'] = async (ds) => docMouvementCmd(await api('GET', `/api/stock/mouvements/${ds.id}`));
+ACTIONS['cmd-mvt-voir'] = async (ds) => {
+  const m = await api('GET', `/api/stock/mouvements/${ds.id}`);
+  if (m.type === 'sortie') return docBonSortie(await api('GET', `/api/stock/sorties/${m._id}`));
+  return docMouvementCmd(m);
+};
 ACTIONS['cmd-mvt-annuler'] = (ds) => demanderMotif(`Annuler le mouvement ${ds.num}`, 'Un mouvement inverse est enregistré : le stock est corrigé et les deux mouvements restent visibles dans la traçabilité.', `/api/stock/mouvements/${ds.id}/annuler`);
 ACTIONS['cmd-imprimer-mvts'] = () => docMouvementsCmd(PAGES['mouvements-stock'].r, PAGES['mouvements-stock'].f, S.periode);
 
@@ -703,6 +711,124 @@ ACTIONS['cmd-type-suppr'] = async (ds) => {
   }));
 };
 
+/* ================================================= Sorties hors bon de commande */
+PAGES['sorties-stock'] = {
+  perm: 'stock.voir',
+  f: { nature: '', statut: '' },
+  async render() {
+    await chargerRefStock();
+    if (paramUrl('statut') !== null) this.f.statut = paramUrl('statut');
+    const f = this.f;
+    const liste = await api('GET', `/api/stock/sorties?${qs({ ...per(), nature: f.nature, statut: f.statut })}`);
+    this.liste = liste;
+    const statut = (x) => `<span class="badge ${(STATUTS_SORTIE[x.statut] || [])[1] || ''}">${esc((STATUTS_SORTIE[x.statut] || [x.statut])[0])}</span>`;
+    return `${tete('Sorties hors bon de commande', 'Prêts, dons, consommation interne… : sorties de stock qui ne dépendent d\'aucun bon de commande',
+      '<span class="actions"><button class="btn primary" data-perm="stock.sorties" data-action="cmd-sortie">+ Nouvelle sortie</button><button class="btn" data-action="cmd-imprimer-sorties">Imprimer la liste</button></span>')}
+    ${barrePeriode(`<label>Nature<select data-f="nature"><option value="">Toutes</option>${(CM.ref.naturesSortie || []).map((n) => `<option ${n === f.nature ? 'selected' : ''}>${esc(n)}</option>`).join('')}</select></label>
+      <label>Statut<select data-f="statut"><option value="">Tous</option><option value="prets" ${f.statut === 'prets' ? 'selected' : ''}>Prêts non rendus</option>${Object.entries(STATUTS_SORTIE).map(([k, v]) => `<option value="${k}" ${k === f.statut ? 'selected' : ''}>${v[0]}</option>`).join('')}</select></label>`)}
+    <div class="card"><div class="table-wrap"><table class="data">
+      <thead><tr>${thAg()}<th>N° sortie</th><th>Date</th><th>Nature</th><th>Bénéficiaire</th><th>Articles</th><th>Statut</th><th>Saisi par</th><th></th></tr></thead>
+      <tbody>${liste.map((x) => `<tr class="${x.annulePar ? 'muted barre' : ''}">${tdAg(x)}<td class="nowrap"><b>${esc(x.bonSortieNumero)}</b></td><td class="nowrap">${fd(x.date)}</td>
+        <td>${esc(x.nature === 'Autre' ? x.precision : x.nature)}${x.document ? `<br><small class="muted">${esc(x.document)}</small>` : ''}</td>
+        <td><b>${esc(x.beneficiaire)}</b>${x.uniteNom ? `<br><small class="muted">${esc(x.uniteNom)}</small>` : ''}${x.fonction ? `<br><small class="muted">${esc(x.fonction)}</small>` : ''}</td>
+        <td><small>${x.lignesPret.map((l) => `${nq(l.prete)} ${esc(l.designation)}${x.nature === 'Prêt' && l.rendu ? ` <span class="muted">(rendu ${nq(l.rendu)})</span>` : ''}`).join('<br>')}</small></td>
+        <td>${statut(x)}${x.nature === 'Prêt' && x.dateRetourPrevue ? `<br><small class="muted">retour prévu le ${fd(x.dateRetourPrevue)}</small>` : ''}</td>
+        <td><small>${esc(x.nomCreateur)}<br>${fdt(x.creeLe)}</small></td>
+        <td class="nowrap"><button class="btn sm" data-action="cmd-sortie-voir" data-id="${x._id}">Bon de sortie</button>
+          ${x.nature === 'Prêt' && !x.annulePar && x.resteARendre > 0 ? `<button class="btn sm primary" data-perm="stock.sorties" data-action="cmd-retour" data-id="${x._id}">Retour</button>` : ''}
+          ${!x.annulePar ? `<button class="btn sm danger" data-perm="stock.corriger" data-action="cmd-mvt-annuler" data-id="${x._id}" data-num="${esc(x.bonSortieNumero)}">Annuler</button>` : ''}${btnAdmin('stock-mouvement', x._id)}</td></tr>`).join('') || vide(9, 'Aucune sortie hors bon de commande sur la période.')}</tbody>
+    </table></div></div>`;
+  },
+  mount(root) {
+    lierPeriode(root, () => afficherPage());
+    $$('[data-f]', root).forEach((el) => el.addEventListener('change', () => { this.f[el.dataset.f] = el.value; if (location.hash.includes('?')) location.hash = '#/sorties-stock'; else afficherPage(); }));
+  },
+};
+
+ACTIONS['cmd-sortie'] = async () => {
+  if (!depotSaisie()) return;
+  await chargerRefStock();
+  const sit = await api('GET', '/api/stock/situation');
+  const stockDe = (id) => (sit.find((l) => l.articleId === id) || {}).stock || 0;
+  const dispo = actifs(CM.ref.articles).filter((a) => stockDe(a._id) > 0);
+  if (!dispo.length) { toast('Aucun article en stock dans ce dépôt.', 'err'); return; }
+  ouvrirModale(`Sortie hors bon de commande – ${nomAgenceVue()}`, `<form id="f"><div class="form-grid">
+    <label>Date<input type="date" name="date" value="${today()}" required></label>
+    <label>Nature de la sortie<select name="nature" required><option value="">— Choisir —</option>${(CM.ref.naturesSortie || []).map((n) => `<option>${esc(n)}</option>`).join('')}</select></label>
+    <label class="champ-autre" hidden>Préciser<input name="precision" placeholder="ex. transfert vers le camp X"></label>
+    <label class="champ-pret" hidden>Retour prévu le<input type="date" name="dateRetourPrevue"></label>
+    <label>Bénéficiaire (personne, service, organisme)<input name="beneficiaire" required placeholder="ex. Capt MUKENDI, service santé…"></label>
+    <label>Fonction / grade<input name="fonction"></label>
+    <label>Téléphone<input name="telephone" inputmode="tel"></label>
+    <label>Unité concernée (facultatif)<select name="uniteId"><option value="">—</option>${actifs(CM.ref.unites).map((u) => `<option value="${u._id}">${esc(u.nom)} (${esc(regionDe(u.regionId).nom)})</option>`).join('')}</select></label>
+    <label>Pièce / référence (note, autorisation…)<input name="document"></label>
+    <label class="full">Motif de la sortie (obligatoire)<textarea name="motif" required placeholder="ex. prêt pour la cérémonie du 15, à rendre en nature…"></textarea></label>
+    <label class="full">Observations<input name="observations"></label>
+  </div>
+  <div class="table-wrap"><table class="data table-livraison"><thead><tr><th>Article</th><th class="num">En stock</th><th class="num">Quantité sortie</th></tr></thead>
+  <tbody>${dispo.map((a) => `<tr><td><b>${esc(a.designation)}</b><br><small class="muted">${esc(a.conditionnement)}</small></td><td class="num">${nq(stockDe(a._id))}</td>
+    <td><input type="number" min="0" max="${stockDe(a._id)}" step="any" inputmode="decimal" data-art="${a._id}"></td></tr>`).join('')}</tbody></table></div>
+  <p class="help">La sortie diminue le stock du dépôt sans toucher aux bons de commande. Un bon de sortie numéroté est imprimé pour signature du bénéficiaire.</p>
+  ${piedForm('Valider et imprimer le bon de sortie')}</form>`, (m) => {
+    modaleLarge();
+    const f = $('#f', m);
+    const maj = () => { const n = $('[name=nature]', f).value; $('.champ-autre', f).hidden = n !== 'Autre'; $('.champ-pret', f).hidden = n !== 'Prêt'; $('[name=dateRetourPrevue]', f).required = n === 'Prêt'; $('[name=precision]', f).required = n === 'Autre'; };
+    $('[name=nature]', f).addEventListener('change', maj); maj();
+    lierFormulaire(f, async (d) => {
+      const l = $$('[data-art]', m).filter((x) => Number(x.value) > 0).map((x) => ({ articleId: x.dataset.art, quantite: Number(x.value) }));
+      if (!l.length) throw new Error('Indiquez au moins une quantité à sortir.');
+      const mv = await api('POST', '/api/stock/sorties', { ...d, lignes: l });
+      fermerModale(); toast(`Sortie enregistrée : bon de sortie ${mv.bonSortieNumero}.`, 'ok'); afficherPage(); majBadgeStock();
+      docBonSortie(await api('GET', `/api/stock/sorties/${mv._id}`));
+    });
+  });
+};
+ACTIONS['cmd-sortie-voir'] = async (ds) => docBonSortie(await api('GET', `/api/stock/sorties/${ds.id}`));
+ACTIONS['cmd-retour'] = async (ds) => {
+  const s = await api('GET', `/api/stock/sorties/${ds.id}`);
+  ouvrirModale(`Retour du prêt ${s.bonSortieNumero} – ${s.beneficiaire}`, `<form id="f"><div class="table-wrap"><table class="data table-livraison"><thead><tr><th>Article</th><th class="num">Prêté</th><th class="num">Déjà rendu</th><th class="num">Reste</th><th class="num">Rendu ce jour</th></tr></thead>
+    <tbody>${s.lignesPret.map((l) => `<tr><td><b>${esc(l.designation)}</b></td><td class="num">${nq(l.prete)}</td><td class="num">${nq(l.rendu)}</td><td class="num"><b>${nq(l.reste)}</b></td>
+      <td><input type="number" min="0" max="${l.reste}" step="any" inputmode="decimal" data-art="${l.articleId}" value="${l.reste || ''}" ${l.reste ? '' : 'disabled'}></td></tr>`).join('')}</tbody></table></div>
+    <div class="form-grid"><label>Date du retour<input type="date" name="date" value="${today()}" required></label><label>Rendu par<input name="rendPar" value="${esc(s.beneficiaire)}"></label>
+      <label class="full">État des articles / observations<input name="etat" placeholder="ex. bon état, 1 sac abîmé…"></label></div>
+    <p class="help">Les articles rendus reviennent en stock. Un retour partiel est possible : le reste reste dû.</p>${piedForm('Enregistrer le retour')}</form>`, (m) => {
+    modaleLarge();
+    lierFormulaire($('#f', m), async (d) => {
+      const l = $$('[data-art]', m).filter((x) => Number(x.value) > 0).map((x) => ({ articleId: x.dataset.art, quantite: Number(x.value) }));
+      await api('POST', `/api/stock/sorties/${ds.id}/retour`, { ...d, lignes: l });
+      fermerModale(); toast('Retour enregistré : articles remis en stock.', 'ok'); afficherPage(); majBadgeStock();
+    });
+  });
+};
+ACTIONS['cmd-imprimer-sorties'] = () => {
+  const liste = PAGES['sorties-stock'].liste;
+  const html = `${entete('Sorties hors bon de commande', { periode: S.periode })}
+  <table class="dt petit" style="margin-top:10px"><thead><tr>${consolideStock() ? '<th>Dépôt</th>' : ''}<th>N°</th><th>Date</th><th>Nature</th><th>Bénéficiaire</th><th>Motif</th><th>Articles</th><th>Statut</th></tr></thead>
+  <tbody>${liste.map((x) => `<tr>${consolideStock() ? `<td>${esc(nomAgenceId(x.agenceId))}</td>` : ''}<td>${esc(x.bonSortieNumero)}</td><td>${fd(x.date)}</td><td>${esc(x.nature === 'Autre' ? x.precision : x.nature)}</td><td>${esc(x.beneficiaire)}${x.uniteNom ? ` (${esc(x.uniteNom)})` : ''}</td><td>${esc(x.motif)}</td>
+    <td>${x.lignesPret.map((l) => `${nq(l.prete)} ${esc(l.designation)}${l.rendu ? ` (rendu ${nq(l.rendu)})` : ''}`).join(', ')}</td><td>${esc((STATUTS_SORTIE[x.statut] || [x.statut])[0])}</td></tr>`).join('') || '<tr><td colspan="8">Aucune sortie</td></tr>'}</tbody></table>`;
+  ouvrirDocument('Sorties hors bon de commande', feuille(html), { paysage: true, fichier: 'Sorties_hors_bon' });
+};
+function docBonSortie(s) {
+  const nat = s.nature === 'Autre' ? s.precision : s.nature;
+  const html = `${entete('Bon de sortie', { numero: s.bonSortieNumero, date: s.date })}
+  ${s.annulePar ? `<div class="annule-tampon">Annulé – ${esc(s.motifAnnulation || '')}</div>` : ''}
+  <div class="kv" style="margin-top:10px">
+    <div>Nature</div><div><b>${esc(nat)}</b> (sortie hors bon de commande)</div>
+    <div>Bénéficiaire</div><div><b>${esc(s.beneficiaire)}</b>${s.fonction ? ` – ${esc(s.fonction)}` : ''}${s.telephone ? ` – ${esc(s.telephone)}` : ''}</div>
+    ${s.uniteNom ? `<div>Unité</div><div>${esc(s.uniteNom)}</div>` : ''}
+    <div>Motif</div><div>${esc(s.motif)}</div>
+    ${s.document ? `<div>Pièce / référence</div><div>${esc(s.document)}</div>` : ''}
+    ${s.nature === 'Prêt' ? `<div>Retour prévu le</div><div><b>${fd(s.dateRetourPrevue)}</b></div>` : ''}
+    ${s.observations ? `<div>Observations</div><div>${esc(s.observations)}</div>` : ''}
+  </div>
+  <table class="dt" style="margin-top:12px"><thead><tr><th>N°</th><th>Article</th><th>Conditionnement</th><th class="num">Quantité sortie</th>${s.nature === 'Prêt' ? '<th class="num">Rendu</th><th class="num">Reste à rendre</th>' : ''}</tr></thead>
+  <tbody>${s.lignesPret.map((l, i) => `<tr><td>${i + 1}</td><td>${esc(l.designation)}</td><td>${esc(l.conditionnement)}</td><td class="num"><b>${nq(l.prete)}</b></td>${s.nature === 'Prêt' ? `<td class="num">${nq(l.rendu)}</td><td class="num">${nq(l.reste)}</td>` : ''}</tr>`).join('')}</tbody></table>
+  ${s.retours && s.retours.length ? `<p class="note">Retours : ${s.retours.map((r) => `${esc(r.numero)} du ${fd(r.date)}${r.annulePar ? ' (annulé)' : ''}`).join(' ; ')}.</p>` : ''}
+  <p class="note">Établi par ${esc(s.nomCreateur)} le ${fdt(s.creeLe)}.${s.nature === 'Prêt' ? ' Le bénéficiaire s\'engage à rendre les articles prêtés à la date indiquée.' : ''}</p>
+  ${signatures([{ titre: 'Le Magasinier' }, { titre: 'Le Bénéficiaire (nom et signature)' }, { titre: 'Le Responsable du dépôt' }])}`;
+  ouvrirDocument(`Bon de sortie ${s.bonSortieNumero}`, feuille(`${html}<p class="exemplaire">Exemplaire dépôt</p>`) + feuille(`${html}<p class="exemplaire">Exemplaire bénéficiaire</p>`), { fichier: `BSO_${s.bonSortieNumero}` });
+}
+
 /* ================================================================ Documents */
 function docBonLivraison(l) {
   const html = `${entete('Bon de livraison', { numero: l.numero, date: l.date })}
@@ -765,7 +891,7 @@ function docMouvementsCmd(r, f, periode) {
   const html = `${entete(fiche ? `Fiche de stock – ${a.designation}` : 'Journal des mouvements de stock', { periode, meta: fiche ? [`Conditionnement : <b>${esc(a.conditionnement)}</b>`] : [] })}
   <table class="dt petit" style="margin-top:10px"><thead><tr><th>Date</th><th>N°</th><th>Type</th><th>Unité / fournisseur</th><th>Bon / édition</th>${fiche ? '<th class="num">Entrée</th><th class="num">Sortie</th><th class="num">Stock</th>' : '<th>Articles</th>'}<th>Saisi par / le</th></tr></thead>
   <tbody>${fiche ? `<tr><td colspan="5"><i>Stock au début de la période</i></td><td></td><td></td><td class="num"><b>${nq(r.soldeInitial)}</b></td><td></td></tr>` : ''}
-  ${liste.map((m) => `<tr><td>${fd(m.date)}</td><td>${esc(m.numero)}</td><td>${esc(CM.ref.typesMouvement[m.type] || m.type)}${m.annulePar ? ' (annulé)' : ''}</td><td>${esc(m.uniteNom || m.fournisseur || m.motif || '')}</td><td>${esc([m.bonReference, m.edition].filter(Boolean).join(' – '))}</td>
+  ${liste.map((m) => `<tr><td>${fd(m.date)}</td><td>${esc(m.numero)}</td><td>${esc(CM.ref.typesMouvement[m.type] || m.type)}${m.annulePar ? ' (annulé)' : ''}</td><td>${esc(m.beneficiaire ? `${m.beneficiaire}${m.uniteNom ? ` (${m.uniteNom})` : ''}` : (m.uniteNom || m.fournisseur || m.motif || ''))}</td><td>${esc([m.bonReference, m.edition].filter(Boolean).join(' – '))}</td>
     ${fiche ? `<td class="num">${m.quantiteArticle > 0 ? nq(m.quantiteArticle) : ''}</td><td class="num">${m.quantiteArticle < 0 ? nq(-m.quantiteArticle) : ''}</td><td class="num"><b>${nq(m.solde)}</b></td>` : `<td>${m.lignes.map((l) => `${l.quantite > 0 ? '+' : ''}${nq(l.quantite)} ${esc(l.designation)}`).join(', ')}</td>`}
     <td>${esc(m.nomCreateur)} – ${fdt(m.creeLe)}</td></tr>`).join('')}</tbody></table>`;
   ouvrirDocument(fiche ? `Fiche de stock ${a.designation}` : 'Journal des mouvements', feuille(html), { paysage: true, fichier: fiche ? `Fiche_stock_${a.designation}` : 'Mouvements_stock' });

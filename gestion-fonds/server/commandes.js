@@ -26,7 +26,12 @@ const ARTICLES_DEFAUT = [
   ['Tomate', 'Carton 100 boîtes', 'carton'], ['Oignon', 'Kg', 'kg'], ['Sucre', 'Sac 50 kg', 'sac'], ['Lait', 'Carton 25 kg', 'carton'],
   ['Pain', 'Pièce', 'pièce'], ['Sardine', 'Carton 50 boîtes', 'carton'], ['Biscuits', 'Carton 120 paquets', 'carton'], ['Eau', 'Box 24 bouteilles', 'box'],
 ];
-const TYPES_MVT = { entree: 'Entrée en stock', livraison: 'Livraison à une unité', ajustement: "Ajustement d'inventaire", annulation: 'Annulation' };
+const TYPES_MVT = {
+  entree: 'Entrée en stock', livraison: 'Livraison à une unité', sortie: 'Sortie hors bon de commande', retour: 'Retour de prêt',
+  ajustement: "Ajustement d'inventaire", annulation: 'Annulation',
+};
+// Natures de sortie hors bon de commande (« Autre » demande une précision).
+const NATURES_SORTIE = ['Prêt', 'Don', 'Consommation interne', 'Dotation exceptionnelle', 'Échantillon / dégustation', 'Remplacement', 'Autre'];
 
 const q3 = (x) => Math.round(Number(x) * 1000) / 1000;
 const r2 = (x) => Math.round(Number(x) * 100) / 100;
@@ -62,7 +67,7 @@ function createCommandes({ store, donnees, svc, broadcast }) {
   const regions = async () => (await store.col('cmd_regions').find({})).sort(tri);
   const unites = async () => (await store.col('cmd_unites').find({})).sort((a, b) => String(a.nom).localeCompare(String(b.nom), 'fr'));
   const types = async () => (await store.col('cmd_types').find({})).sort(tri);
-  const referentiel = async () => ({ articles: await articles(), regions: await regions(), unites: await unites(), types: await types(), typesMouvement: TYPES_MVT });
+  const referentiel = async () => ({ articles: await articles(), regions: await regions(), unites: await unites(), types: await types(), typesMouvement: TYPES_MVT, naturesSortie: NATURES_SORTIE });
 
   async function enregistrer(col, user, id, doc, libelle, unique) {
     const tous = await store.col(col).find({});
@@ -511,21 +516,133 @@ function createCommandes({ store, donnees, svc, broadcast }) {
     const r = await donnees.tx(async (ctx) => {
       const m = await ctx.col('cmd_mouvements').findOne({ _id: id });
       if (!m) throw new ErreurMetier('Mouvement introuvable.', 404);
-      if (m.type !== 'entree' && m.type !== 'ajustement') throw new ErreurMetier("Une livraison s'annule depuis son bon de livraison.");
+      if (m.type === 'livraison') throw new ErreurMetier("Une livraison s'annule depuis son bon de livraison.");
+      if (!['entree', 'ajustement', 'sortie', 'retour'].includes(m.type)) throw new ErreurMetier('Ce mouvement ne peut pas être annulé.');
       if (m.annulePar) throw new ErreurMetier(`Ce mouvement est déjà annulé (${m.annulePar}).`);
+      if (m.type === 'sortie') {
+        const retours = (await ctx.col('cmd_mouvements').find({ sortieId: m._id })).filter((x) => x.type === 'retour' && !x.annulePar);
+        if (retours.length) throw new ErreurMetier(`Cette sortie a déjà ${retours.length} retour(s) enregistré(s) (${retours.map((x) => x.numero).join(', ')}) : annulez-les d'abord.`);
+      }
       const stock = await stockParArticle(ctx);
       for (const l of m.lignes) {
-        if (l.quantite > 0 && (stock.get(`${ag}|${l.articleId}`) || 0) < l.quantite) throw new ErreurMetier(`Annulation impossible : ${l.designation} déjà en partie livré (stock actuel ${stock.get(`${ag}|${l.articleId}`) || 0}).`);
+        if (l.quantite > 0 && (stock.get(`${ag}|${l.articleId}`) || 0) < l.quantite) throw new ErreurMetier(`Annulation impossible : ${l.designation} déjà en partie sorti du stock (stock actuel ${stock.get(`${ag}|${l.articleId}`) || 0}).`);
       }
       const date = new Date().toISOString().slice(0, 10);
       const inv = await ctx.col('cmd_mouvements').insertOne({
         numero: await prochainNumero(ctx, 'MV', date), type: 'annulation', date, annuleMouvementId: m._id, annuleMouvementNumero: m.numero,
         lignes: m.lignes.map((l) => ({ articleId: l.articleId, designation: l.designation, conditionnement: l.conditionnement, unite: l.unite, quantite: -l.quantite })),
-        motif, libelle: `Annulation de ${m.numero} (${TYPES_MVT[m.type].toLowerCase()})`, ...trace(user),
+        ...(m.sortieId || m.type === 'sortie' ? { sortieId: m.sortieId || m._id } : {}),
+        motif, libelle: `Annulation de ${m.numero}${m.bonSortieNumero ? ` (bon de sortie ${m.bonSortieNumero})` : ''} (${TYPES_MVT[m.type].toLowerCase()})`, ...trace(user),
       });
       await ctx.col('cmd_mouvements').updateOne({ _id: id }, { $set: { annulePar: inv.numero, annuleLe: inv.creeLe, motifAnnulation: motif } });
       await audit(ctx, user, 'Stock : mouvement annulé', m.numero, motif);
       return inv;
+    });
+    notifier('cmd_mouvements');
+    return r;
+  }
+
+  /* ====================================== Sorties hors bon de commande */
+  /**
+   * Sortie de stock sans bon de commande (prêt, don, consommation interne…). Elle a ses propres informations
+   * (nature, bénéficiaire, motif, pièce, date de retour pour un prêt) et un bon de sortie numéroté (BSO-…).
+   * Elle diminue le stock du dépôt mais ne touche à aucun bon de commande (reste à livrer inchangé).
+   */
+  async function sortie(user, body) {
+    const ag = exigerAgence();
+    const date = exigerDate(body.date);
+    const nature = NATURES_SORTIE.includes(body.nature) ? body.nature : null;
+    if (!nature) throw new ErreurMetier('Choisissez la nature de la sortie (prêt, don, consommation interne…).');
+    const precision = texte(body.precision, 120);
+    if (nature === 'Autre' && !precision) throw new ErreurMetier('Précisez la nature de la sortie.');
+    const beneficiaire = texte(body.beneficiaire, 160);
+    if (!beneficiaire) throw new ErreurMetier('Indiquez le bénéficiaire (personne, service ou organisme qui reçoit les articles).');
+    const motif = texte(body.motif, 500);
+    if (!motif) throw new ErreurMetier('Indiquez le motif de la sortie.');
+    let unite = null;
+    if (body.uniteId) { unite = await store.col('cmd_unites').findOne({ _id: texte(body.uniteId, 60) }); if (!unite) throw new ErreurMetier('Unité inconnue : rechargez la page.'); }
+    const dateRetour = nature === 'Prêt' ? exigerDate(body.dateRetourPrevue, 'date de retour prévue') : '';
+    if (dateRetour && dateRetour < date) throw new ErreurMetier('La date de retour prévue doit suivre la date de sortie.');
+    const arts = new Map((await articles()).map((a) => [a._id, a]));
+    const demandes = (Array.isArray(body.lignes) ? body.lignes : []).filter((x) => x && x.articleId && Number(x.quantite) > 0);
+    if (!demandes.length) throw new ErreurMetier('Indiquez au moins un article et sa quantité.');
+    const r = await donnees.tx(async (ctx) => {
+      const stock = await stockParArticle(ctx);
+      const lignes = demandes.map((d) => {
+        const a = arts.get(d.articleId);
+        if (!a) throw new ErreurMetier('Article inconnu : rechargez la page.');
+        const q = quantite(d.quantite, a.designation);
+        const dispo = stock.get(`${ag}|${a._id}`) || 0;
+        if (q > dispo) throw new ErreurMetier(`${a.designation} : stock insuffisant au dépôt (${Math.max(0, dispo)} ${a.unite} disponible(s)).`);
+        return { articleId: a._id, designation: a.designation, conditionnement: a.conditionnement, unite: a.unite, quantite: -q };
+      });
+      const bonSortieNumero = await prochainNumero(ctx, 'BSO', date);
+      const mvt = await ctx.col('cmd_mouvements').insertOne({
+        numero: await prochainNumero(ctx, 'MV', date), type: 'sortie', date, bonSortieNumero, nature, precision, beneficiaire,
+        fonction: texte(body.fonction, 120), telephone: texte(body.telephone, 40), document: texte(body.document, 80),
+        ...(unite ? { uniteId: unite._id, uniteNom: unite.nom, regionId: unite.regionId } : {}),
+        motif, dateRetourPrevue: dateRetour, observations: texte(body.observations, 500), lignes,
+        libelle: `${nature === 'Autre' ? precision : nature} – ${beneficiaire}`, ...trace(user),
+      });
+      await audit(ctx, user, 'Stock : sortie hors bon de commande', bonSortieNumero, `${nature === 'Autre' ? precision : nature} – ${beneficiaire} – ${lignes.map((l) => `${-l.quantite} ${l.designation}`).join(', ')} – ${motif}`);
+      return mvt;
+    });
+    notifier('cmd_mouvements');
+    return r;
+  }
+
+  /** État d'un prêt : prêté, rendu, reste à rendre par article (retours non annulés). */
+  function etatPret(s, retours) {
+    const rendu = {};
+    for (const r of retours) if (r.sortieId === s._id && r.type === 'retour' && !r.annulePar) for (const l of r.lignes) rendu[l.articleId] = q3((rendu[l.articleId] || 0) + l.quantite);
+    const lignes = s.lignes.map((l) => ({ ...l, prete: -l.quantite, rendu: rendu[l.articleId] || 0, reste: Math.max(0, q3(-l.quantite - (rendu[l.articleId] || 0))) }));
+    const reste = q3(lignes.reduce((a, l) => a + l.reste, 0));
+    const toutRendu = q3(lignes.reduce((a, l) => a + l.rendu, 0));
+    const auj = new Date().toISOString().slice(0, 10);
+    const statut = s.annulePar ? 'annulee' : s.nature !== 'Prêt' ? 'sortie' : reste <= 0 ? 'rendu' : (s.dateRetourPrevue && s.dateRetourPrevue < auj) ? 'retard' : toutRendu > 0 ? 'partiel' : 'en_pret';
+    return { lignesPret: lignes, resteARendre: reste, statut };
+  }
+  async function listeSorties(f = {}) {
+    const tous = await donnees.col('cmd_mouvements').find({});
+    const retours = tous.filter((m) => m.type === 'retour');
+    return tous.filter((m) => m.type === 'sortie' && (!f.debut || m.date >= f.debut) && (!f.fin || m.date <= f.fin) && (!f.nature || m.nature === f.nature))
+      .map((m) => ({ ...m, ...etatPret(m, retours), retours: retours.filter((r) => r.sortieId === m._id).map((r) => ({ _id: r._id, numero: r.numero, date: r.date, annulePar: r.annulePar || null, lignes: r.lignes })) }))
+      .filter((m) => !f.statut || (f.statut === 'prets' ? ['en_pret', 'partiel', 'retard'].includes(m.statut) : m.statut === f.statut))
+      .sort((a, b) => b.date.localeCompare(a.date) || b.numero.localeCompare(a.numero));
+  }
+  async function sortieDetail(id) {
+    const m = await donnees.col('cmd_mouvements').findOne({ _id: id });
+    if (!m || m.type !== 'sortie') throw new ErreurMetier('Sortie introuvable.', 404);
+    const retours = (await donnees.col('cmd_mouvements').find({ sortieId: id })).filter((x) => x.type === 'retour');
+    return { ...m, ...etatPret(m, retours), retours };
+  }
+  /** Retour (total ou partiel) d'articles prêtés : ils reviennent en stock. */
+  async function retourPret(user, id, body) {
+    exigerAgence();
+    const date = exigerDate(body.date);
+    const r = await donnees.tx(async (ctx) => {
+      const s = await ctx.col('cmd_mouvements').findOne({ _id: id });
+      if (!s || s.type !== 'sortie') throw new ErreurMetier('Sortie introuvable.', 404);
+      if (s.nature !== 'Prêt') throw new ErreurMetier("Seul un prêt peut faire l'objet d'un retour. Pour une autre sortie, annulez-la ou faites une entrée en stock.");
+      if (s.annulePar) throw new ErreurMetier('Cette sortie est annulée.');
+      if (date < s.date) throw new ErreurMetier('La date de retour ne peut pas précéder la date du prêt.');
+      const e = etatPret(s, (await ctx.col('cmd_mouvements').find({ sortieId: id })).filter((x) => x.type === 'retour'));
+      const lignes = [];
+      for (const d of (Array.isArray(body.lignes) ? body.lignes : []).filter((x) => x && Number(x.quantite) > 0)) {
+        const l = e.lignesPret.find((x) => x.articleId === d.articleId);
+        if (!l) throw new ErreurMetier('Article absent de ce prêt.');
+        const q = quantite(d.quantite, l.designation);
+        if (q > l.reste) throw new ErreurMetier(`${l.designation} : ${q} rendu(s), mais il ne reste que ${l.reste} ${l.unite} à rendre.`);
+        lignes.push({ articleId: l.articleId, designation: l.designation, conditionnement: l.conditionnement, unite: l.unite, quantite: q });
+      }
+      if (!lignes.length) throw new ErreurMetier('Indiquez au moins une quantité rendue.');
+      const mvt = await ctx.col('cmd_mouvements').insertOne({
+        numero: await prochainNumero(ctx, 'MV', date), type: 'retour', date, sortieId: s._id, bonSortieNumero: s.bonSortieNumero, beneficiaire: s.beneficiaire,
+        ...(s.uniteId ? { uniteId: s.uniteId, uniteNom: s.uniteNom } : {}), rendPar: texte(body.rendPar, 160), etat: texte(body.etat, 200), observations: texte(body.observations, 500),
+        lignes, libelle: `Retour du prêt ${s.bonSortieNumero} – ${s.beneficiaire}`, ...trace(user),
+      });
+      await audit(ctx, user, 'Stock : retour de prêt', s.bonSortieNumero, `${s.beneficiaire} – ${lignes.map((l) => `${l.quantite} ${l.designation}`).join(', ')}`);
+      return mvt;
     });
     notifier('cmd_mouvements');
     return r;
@@ -635,6 +752,7 @@ function createCommandes({ store, donnees, svc, broadcast }) {
       reappro: sit.filter((l) => l.alerte === 'reappro' || l.alerte === 'negatif').map((l) => ({ agenceId: l.agenceId, designation: l.designation, unite: l.unite, besoin: l.besoin, stock: l.stock, reste: l.resteALivrer })),
       seuil: sit.filter((l) => l.alerte === 'seuil').map((l) => ({ agenceId: l.agenceId, designation: l.designation, unite: l.unite, stock: l.stock, seuilMin: l.seuilMin })),
       nonSignes: lv.length, nonSignesAnciens: lv.filter((l) => l.date <= vieux).length,
+      pretsEnRetard: (await listeSorties({ statut: 'retard' })).map((s) => ({ _id: s._id, bonSortieNumero: s.bonSortieNumero, beneficiaire: s.beneficiaire, dateRetourPrevue: s.dateRetourPrevue, resteARendre: s.resteARendre })),
     };
   }
 
@@ -694,7 +812,7 @@ function createCommandes({ store, donnees, svc, broadcast }) {
     initialiser, referentiel, articles, enregistrerArticle, supprimerArticle, utilisationsArticle, enregistrerRegion, enregistrerUnite, enregistrerType, supprimerType, utilisationsType,
     creerBon, modifierBon, changerStatutBon, listeBons, bon,
     preparerLivraison, livrer, signerLivraison, annulerLivraison, listeLivraisons, livraison,
-    entree, annulerEntree, ajuster, listeMouvements, mouvement, situation, alertes, consolidation,
+    entree, annulerEntree, ajuster, sortie, listeSorties, sortieDetail, retourPret, NATURES_SORTIE, listeMouvements, mouvement, situation, alertes, consolidation,
     effacerAncienStock, ANCIENNES, TYPES_MVT,
   };
 }

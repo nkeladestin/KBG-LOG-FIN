@@ -24,6 +24,7 @@ const PERMISSIONS = [
   { cle: 'stock.bons', groupe: 'Stock', libelle: 'Enregistrer, modifier et clôturer les bons de commande' },
   { cle: 'stock.entrees', groupe: 'Stock', libelle: 'Enregistrer les entrées en stock (achats, réceptions fournisseurs)' },
   { cle: 'stock.livrer', groupe: 'Stock', libelle: 'Livrer les unités (bons de livraison) et enregistrer leur signature' },
+  { cle: 'stock.sorties', groupe: 'Stock', libelle: 'Faire des sorties hors bon de commande (prêts, dons, consommation…) et enregistrer les retours de prêt' },
   { cle: 'stock.corriger', groupe: 'Stock', libelle: "Annuler une livraison ou une entrée, ajustements d'inventaire" },
   { cle: 'stock.etats', groupe: 'Stock', libelle: 'Rapports de stock, consolidations et fiches de stock' },
   { cle: 'stock.referentiel', groupe: 'Stock', libelle: 'Gérer les régions, unités, articles et types de bons' },
@@ -55,7 +56,7 @@ const ROLES_DEFAUT = [
     _id: 'responsable-agence', nom: "Responsable d'agence", description: "Toutes les opérations de son agence (banque, caisse, stock), sans voir les autres agences",
     permissions: ['banque.voir', 'banque.saisir', 'banque.annuler', 'fournisseurs.gerer', 'comptes.gerer', 'caisse.voir', 'caisse.saisir', 'caisse.annuler', 'caisse.cloturer',
       'pv.voir', 'pv.saisir', 'etats.voir', 'previsions.voir', 'previsions.modifier', 'audit.voir',
-      'stock.voir', 'stock.bons', 'stock.entrees', 'stock.livrer', 'stock.corriger', 'stock.etats', 'stock.referentiel'],
+      'stock.voir', 'stock.bons', 'stock.entrees', 'stock.livrer', 'stock.sorties', 'stock.corriger', 'stock.etats', 'stock.referentiel'],
   },
   {
     _id: 'magasinier', nom: 'Magasinier', description: 'Entrées en stock et livraisons aux unités',

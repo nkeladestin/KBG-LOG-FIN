@@ -152,6 +152,11 @@ L'application est un unique processus Node.js sans étape de compilation. Option
 - *Bons de commande* : chaque bon de l'État-Major Général (référence, type, région, édition, période) est saisi dans le dépôt (agence) qui le sert, avec les quantités par unité et par article. Le tableau peut être **collé directement depuis Excel** (unités et colonnes reconnues, unités manquantes créées). Toute modification est historisée ; un bon peut être clôturé (reste abandonné), rouvert ou annulé (s'il n'a aucune livraison).
 - *Stock* : stock physique commun par dépôt et par article ; pour chaque bon / unité / article : commandé, livré, **reste à livrer**. Le stock est recalculé à partir des mouvements : il est exact et identique sur tous les appareils.
 - *Livraisons* : à chaque retrait d'une unité, les quantités sont décomptées du stock et du bon (jamais au-delà du reste dû ni du stock), et le **bon de livraison** est généré (2 exemplaires). Après signature papier par l'unité, on enregistre le nom et le grade du signataire. Une livraison annulée remet la marchandise en stock.
+- *Sorties hors bon de commande* (menu Stock → Sorties hors bon) : prêt, don, consommation interne, dotation exceptionnelle,
+  échantillon, remplacement ou autre (à préciser). On saisit le bénéficiaire (fonction, téléphone, unité facultative), le motif,
+  la pièce de référence et, pour un prêt, la date de retour prévue. Le stock du dépôt diminue sans toucher aux bons de commande ;
+  un **bon de sortie** numéroté (BSO-…) est imprimé en 2 exemplaires pour signature du bénéficiaire. Les prêts se rendent en une
+  ou plusieurs fois (retour en stock) ; un prêt non rendu à la date prévue déclenche une alerte. Droit à cocher : « sorties hors bon ».
 - *Traçabilité* : chaque entrée, livraison, ajustement d'inventaire ou annulation est un mouvement horodaté, non modifiable, avec l'utilisateur qui l'a fait ; fiche de stock par article avec solde ; journal d'audit.
 - *Alertes* : réapprovisionnement quand le stock ne couvre pas les restes à livrer (quantité à acheter et valeur estimée), stock sous le minimum, bons de livraison non signés depuis plus de 3 jours (menu, tableau de bord).
 - *Rapports* (impression / PDF) : consolidation par unité, par région, par type de bon et par bon ; état du stock et besoins d'achat ; livraisons effectuées ; fiche de stock ; bon de commande.

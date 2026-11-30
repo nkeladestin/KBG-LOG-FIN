@@ -563,7 +563,7 @@ const MODELES_DROITS = {
   complet: { nom: "Gestion complète de l'agence", perms: null },
   banque: { nom: 'Banque', perms: ['banque.voir', 'banque.saisir', 'fournisseurs.gerer', 'comptes.gerer', 'etats.voir'] },
   caisse: { nom: 'Caisse', perms: ['caisse.voir', 'caisse.saisir', 'caisse.cloturer', 'pv.voir', 'pv.saisir', 'etats.voir'] },
-  stock: { nom: 'Stock (responsable du dépôt)', perms: ['stock.voir', 'stock.bons', 'stock.entrees', 'stock.livrer', 'stock.corriger', 'stock.etats', 'stock.referentiel'] },
+  stock: { nom: 'Stock (responsable du dépôt)', perms: ['stock.voir', 'stock.bons', 'stock.entrees', 'stock.livrer', 'stock.sorties', 'stock.corriger', 'stock.etats', 'stock.referentiel'] },
   magasin: { nom: 'Magasinier (entrées et livraisons)', perms: ['stock.voir', 'stock.entrees', 'stock.livrer'] },
   lecture: { nom: 'Consultation seule', perms: ['banque.voir', 'caisse.voir', 'pv.voir', 'etats.voir', 'previsions.voir', 'stock.voir', 'stock.etats'] },
 };
