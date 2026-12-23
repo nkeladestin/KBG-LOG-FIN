@@ -157,6 +157,11 @@ L'application est un unique processus Node.js sans étape de compilation. Option
   la pièce de référence et, pour un prêt, la date de retour prévue. Le stock du dépôt diminue sans toucher aux bons de commande ;
   un **bon de sortie** numéroté (BSO-…) est imprimé en 2 exemplaires pour signature du bénéficiaire. Les prêts se rendent en une
   ou plusieurs fois (retour en stock) ; un prêt non rendu à la date prévue déclenche une alerte. Droit à cocher : « sorties hors bon ».
+- **Budgétisation des bons de commande** (menu Stock → « Budgétisation des bons », ou bouton « Budget » d'un bon) : on choisit
+  un bon déjà enregistré et on saisit le **prix du marché** de chaque article ; l'application calcule la **valeur monétaire du bon**
+  (total, déjà livré, reste à livrer, valeur par unité), à imprimer. Chaque bon a son propre budget ; un prix manquant est signalé ;
+  si le bon est modifié, la valeur est recalculée. Historique et journal d'audit. Droits à cocher : « Voir la budgétisation » et
+  « Budgétiser les bons » (jamais pour un gestionnaire : c'est de l'argent).
   **Natures et statuts** (administrateur, menu Régions, unités, articles → onglets « Natures de sortie » et « Statuts de sortie ») :
   ajouter, modifier, supprimer (une nature déjà utilisée se désactive au lieu d'être supprimée). Une nature peut être « de type prêt »
   (date de retour, retours, alerte) et/ou demander une précision. Un statut (ex. « Relancé », « Régularisé », « Perdu ») se pose à la main
