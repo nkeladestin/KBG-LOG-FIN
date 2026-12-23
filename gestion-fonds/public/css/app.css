@@ -440,3 +440,17 @@ tr.barre td:last-child { text-decoration: none; }
 .reinit-choix input { margin-top: 3px; }
 .btn.gros { padding: 11px 20px; font-size: 15px; font-weight: 600; }
 .btn.danger.gros { background: #c0392b; color: #fff; border-color: #c0392b; }
+
+/* Budgétisation des bons : sur téléphone, seules les colonnes utiles à la saisie restent */
+.m-seul, .m-seul-cell { display: none; }
+@media (max-width: 760px) {
+  .tab-budget .m-cache { display: none; }
+  .tab-budget .m-seul { display: inline; }
+  .tab-budget .m-seul-cell { display: table-cell; }
+  .tab-budget input.prix-marche { width: 70px !important; padding-left: 6px; padding-right: 6px; }
+  table.data.tab-budget th { white-space: normal !important; letter-spacing: 0; }
+  .tab-budget { font-size: 13px; }
+  .tab-budget td.montant, .tab-budget tfoot td, .tab-budget .nowrap { white-space: normal !important; }
+  .tab-budget { min-width: 0 !important; }
+  .tab-budget th, .tab-budget td { padding-left: 5px; padding-right: 5px; }
+}
