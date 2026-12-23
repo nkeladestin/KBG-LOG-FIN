@@ -116,13 +116,148 @@ PAGES['bons-commande'] = {
       <thead><tr>${thAg()}<th>N°</th><th>Référence EMG</th><th>Type</th><th>Région</th><th>Édition</th><th>Date</th><th class="num">Unités</th><th>Livré</th><th>État</th><th></th></tr></thead>
       <tbody>${bons.map((b) => `<tr>${tdAg(b)}<td class="nowrap"><a href="#/bon-commande?id=${b._id}"><b>${esc(b.numero)}</b></a></td><td>${esc(b.reference)}</td><td>${esc(b.typeNom)}</td>
         <td>${esc(b.regionNom)}</td><td>${esc(b.edition)}</td><td class="nowrap">${fd(b.dateBon)}</td><td class="num">${b.nbUnites}</td><td class="nowrap">${barreAvancement(b.avancement)}</td>
-        <td>${badgeEtat(b.etat)}</td><td class="nowrap"><a class="btn sm" href="#/bon-commande?id=${b._id}">Ouvrir</a>${btnAdmin('stock-bon', b._id, { modif: false })}</td></tr>`).join('') || vide(11, 'Aucun bon de commande.')}</tbody>
+        <td>${badgeEtat(b.etat)}</td><td class="nowrap"><a class="btn sm" href="#/bon-commande?id=${b._id}">Ouvrir</a>${b.etat !== 'annule' ? ` <a class="btn sm" data-perm="budget.voir" href="#/budget-stock?id=${b._id}">Budget</a>` : ''}${btnAdmin('stock-bon', b._id, { modif: false })}</td></tr>`).join('') || vide(11, 'Aucun bon de commande.')}</tbody>
     </table></div></div>`;
   },
   mount(root) {
     $$('[data-f]', root).forEach((el) => el.addEventListener('change', () => { this.f[el.dataset.f] = el.value; afficherPage(); }));
   },
 };
+
+/* ===================================================== Budgétisation des bons */
+/*
+ * On choisit un bon de commande déjà enregistré, puis on saisit le prix du marché de chaque article :
+ * l'application calcule la valeur monétaire du bon (total, déjà livré, reste à livrer, par unité).
+ * Chaque bon a son propre budget.
+ */
+const fmMontant = (n) => (n === null || n === undefined ? '—' : money(n));
+PAGES['budget-stock'] = {
+  perm: 'budget.voir',
+  f: { etat: 'tous', budget: '', regionId: '', typeId: '' },
+  async render() {
+    await chargerRefStock();
+    const id = paramUrl('id');
+    return id ? this.fiche(id) : this.liste();
+  },
+  async liste() {
+    const f = this.f;
+    const tous = await api('GET', `/api/stock/budgets?${qs({ etat: f.etat === 'tous' ? '' : f.etat, regionId: f.regionId, typeId: f.typeId, budget: f.budget })}`);
+    const bons = tous.filter((b) => b.etat !== 'annule' || f.etat === 'annule');
+    const faits = bons.filter((b) => b.budgetise);
+    return `${tete('Budgétisation des bons de commande', 'Choisissez un bon déjà enregistré et saisissez le prix du marché de chaque article : vous obtenez la valeur monétaire du bon.')}
+    <div class="card choix-bon"><label class="full">Choisir un bon de commande<select id="choix-bon"><option value="">— Choisir parmi les bons enregistrés —</option>${bons.map((b) => `<option value="${b._id}">${esc(b.numero)} · ${esc(b.reference)} · ${esc(b.typeNom)} · ${esc(b.regionNom)} · ${fd(b.dateBon)}${b.budgetise ? ` · ${fmMontant(b.valeurCommande)}` : ' · non budgétisé'}</option>`).join('')}</select></label></div>
+    <div class="kpis">
+      <div class="kpi main"><div class="lbl">Valeur des bons budgétisés</div><div class="val">${money(faits.reduce((s, b) => s + b.valeurCommande, 0))}</div><div class="sub">${faits.length} bon(s) sur ${bons.length}</div></div>
+      <div class="kpi"><div class="lbl">Déjà livré (valeur)</div><div class="val">${money(faits.reduce((s, b) => s + b.valeurLivree, 0))}</div><div class="sub">bons budgétisés</div></div>
+      <div class="kpi"><div class="lbl">Reste à livrer (valeur)</div><div class="val">${money(faits.reduce((s, b) => s + b.valeurReste, 0))}</div><div class="sub">bons budgétisés</div></div>
+      <div class="kpi"><div class="lbl">Bons à budgétiser</div><div class="val ${bons.length - faits.length ? 'neg' : ''}">${bons.length - faits.length}</div><div class="sub">sans prix du marché</div></div>
+    </div>
+    <div class="filters">
+      <label>Budget<select data-f="budget">${[['', 'Tous'], ['non', 'Non budgétisés'], ['oui', 'Budgétisés']].map(([k, v]) => `<option value="${k}" ${k === f.budget ? 'selected' : ''}>${v}</option>`).join('')}</select></label>
+      <label>État du bon<select data-f="etat">${[['tous', 'Tous'], ['ouverts', 'En cours (à livrer)'], ['livre', 'Entièrement livrés'], ['cloture', 'Clôturés'], ['annule', 'Annulés']].map(([k, v]) => `<option value="${k}" ${k === f.etat ? 'selected' : ''}>${v}</option>`).join('')}</select></label>
+      <label>Région<select data-f="regionId">${opts(CM.ref.regions, f.regionId, (r) => r.nom, 'Toutes')}</select></label>
+      <label>Type de bon<select data-f="typeId">${opts(CM.ref.types, f.typeId, (t) => t.nom, 'Tous')}</select></label>
+    </div>
+    <div class="card"><div class="table-wrap"><table class="data">
+      <thead><tr>${thAg()}<th>N°</th><th>Référence EMG</th><th>Type</th><th>Région</th><th>Date</th><th class="num">Articles</th><th>État</th><th class="num">Valeur du bon</th><th>Budgétisé par</th><th></th></tr></thead>
+      <tbody>${bons.map((b) => `<tr>${tdAg(b)}<td class="nowrap"><b>${esc(b.numero)}</b></td><td>${esc(b.reference)}</td><td>${esc(b.typeNom)}</td><td>${esc(b.regionNom)}</td><td class="nowrap">${fd(b.dateBon)}</td><td class="num">${b.nbArticles}</td><td>${badgeEtat(b.etat)}</td>
+        <td class="num nowrap">${b.budgetise ? `<b>${money(b.valeurCommande)}</b>${b.prixManquants ? `<br><small class="neg">${b.prixManquants} prix manquant(s)</small>` : ''}` : '<span class="badge warn">Non budgétisé</span>'}</td>
+        <td><small>${b.budgetise ? `${esc(b.budgetMajPar || '')}<br>${fdt(b.budgetMajLe)}` : ''}</small></td>
+        <td class="nowrap"><a class="btn sm ${b.budgetise ? '' : 'primary'}" href="#/budget-stock?id=${b._id}">${b.budgetise ? 'Ouvrir' : (peut('budget.saisir') ? 'Budgétiser' : 'Ouvrir')}</a></td></tr>`).join('') || vide(11, 'Aucun bon de commande.')}</tbody>
+      ${faits.length ? `<tfoot><tr class="tot">${consolideStock() ? '<td></td>' : ''}<td colspan="7">Total des bons budgétisés</td><td class="num nowrap">${money(faits.reduce((s, b) => s + b.valeurCommande, 0))}</td><td colspan="2"></td></tr></tfoot>` : ''}
+    </table></div></div>`;
+  },
+  async fiche(id) {
+    const d = await api('GET', `/api/stock/budgets/${id}`);
+    this.d = d;
+    const b = d.bon;
+    const ed = peut('budget.saisir') && b.statut !== 'annule';
+    return `${tete(`Budget du bon ${esc(b.numero)}`, `${esc(b.reference)} · ${esc(b.typeNom)} · ${esc(b.regionNom)} · ${esc(b.edition || '')} · ${fd(b.dateBon)}`,
+      `<span class="actions"><a class="btn" href="#/budget-stock">← Tous les bons</a><a class="btn" href="#/bon-commande?id=${b._id}">Voir le bon</a>
+      ${d.budgetise ? '<button class="btn" data-action="cmd-budget-imprimer">Imprimer</button>' : ''}
+      ${d.budgetise && ed ? '<button class="btn danger" data-action="cmd-budget-effacer">Effacer le budget</button>' : ''}</span>`)}
+    <div class="kpis">
+      <div class="kpi main"><div class="lbl">Valeur du bon</div><div class="val" id="bg-total">${money(d.valeurCommande)}</div><div class="sub" id="bg-manq">${d.prixManquants ? `${d.prixManquants} prix manquant(s)` : d.budgetise ? 'tous les prix sont saisis' : 'pas encore budgétisé'}</div></div>
+      <div class="kpi"><div class="lbl">Déjà livré</div><div class="val" id="bg-livre">${money(d.valeurLivree)}</div><div class="sub">${badgeEtat(b.etat)}</div></div>
+      <div class="kpi"><div class="lbl">Reste à livrer</div><div class="val" id="bg-reste">${money(d.valeurReste)}</div><div class="sub">aux prix du marché saisis</div></div>
+      <div class="kpi"><div class="lbl">Dernière mise à jour</div><div class="val" style="font-size:16px">${d.majLe ? fdt(d.majLe) : '—'}</div><div class="sub">${esc(d.majPar || '')}</div></div>
+    </div>
+    ${b.statut === 'annule' ? '<div class="card alerte-stock">Ce bon est annulé : il ne se budgétise pas.</div>' : ''}
+    <form id="f-budget"><div class="card"><div class="card-head"><h2>Prix du marché par article</h2><small class="muted">Prix unitaire (par conditionnement) · devise : ${esc((S.params && S.params.devise) || '')}</small>
+      ${ed ? '<button type="button" class="btn sm" id="bg-ref" title="Remplit les prix vides avec le prix de référence de l\'article">Reprendre les prix de référence</button>' : ''}</div>
+      <div class="table-wrap"><table class="data tab-budget">
+      <thead><tr><th>Article</th><th class="m-cache">Conditionnement</th><th class="num">Commandé</th><th class="num m-cache">Livré</th><th class="num m-cache">Reste</th><th class="num m-cache">Prix de référence</th><th class="num">Prix du marché</th><th class="num">Montant</th></tr></thead>
+      <tbody>${d.lignes.map((l) => `<tr data-art="${l.articleId}" data-q="${l.commande}" data-l="${l.livre}" data-r="${l.reste}"><td><b>${esc(l.designation)}</b><small class="m-seul muted"><br>${esc(l.conditionnement || l.unite || '')}</small></td><td class="m-cache">${esc(l.conditionnement || l.unite || '')}</td>
+        <td class="num">${nq(l.commande)}</td><td class="num m-cache">${nq(l.livre)}</td><td class="num m-cache">${nq(l.reste)}</td><td class="num muted m-cache">${l.prixReference ? nb(l.prixReference) : '—'}</td>
+        <td class="num">${ed ? `<input class="prix-marche num" name="p-${l.articleId}" inputmode="decimal" value="${l.prix === null ? '' : l.prix}" data-ref="${l.prixReference || ''}" placeholder="0,00" style="width:120px;text-align:right">` : (l.prix === null ? '<span class="neg">—</span>' : nb(l.prix))}</td>
+        <td class="num nowrap montant"><b>${l.montant === null ? '—' : nb(l.montant)}</b></td></tr>`).join('') || vide(8, 'Aucun article sur ce bon.')}</tbody>
+      <tfoot><tr class="tot"><td colspan="3" class="m-seul-cell">Valeur totale du bon</td><td colspan="7" class="m-cache">Valeur totale du bon</td><td class="num nowrap" id="bg-total2">${money(d.valeurCommande)}</td></tr></tfoot>
+    </table></div>
+    ${ed ? `<div class="form-grid" style="margin-top:12px"><label class="full">Observations (source des prix, date du relevé…)<input name="observations" maxlength="500" value="${esc(d.observations)}"></label></div>
+      <p class="form-error" hidden></p><div class="form-foot"><button class="btn primary" type="submit">${d.budgetise ? 'Enregistrer les prix' : 'Enregistrer le budget'}</button></div>` : (d.observations ? `<p><b>Observations :</b> ${esc(d.observations)}</p>` : '')}
+    </div></form>
+    <div class="card"><div class="card-head"><h2>Valeur par unité</h2></div><div class="table-wrap"><table class="data">
+      <thead><tr><th>Unité</th><th class="num">Effectif</th><th class="num">Valeur commandée</th></tr></thead>
+      <tbody>${d.unites.map((u) => `<tr><td>${esc(u.uniteNom)}</td><td class="num">${nq(u.effectif)}</td><td class="num nowrap">${d.budgetise ? `${money(u.montant)}${u.incomplet ? ' <small class="neg">(prix manquant)</small>' : ''}` : '—'}</td></tr>`).join('')}</tbody>
+    </table></div></div>
+    ${d.historique.length ? `<div class="card"><div class="card-head"><h2>Historique du budget</h2></div><div class="table-wrap"><table class="data">
+      <thead><tr><th>Quand</th><th>Qui</th><th>Action</th><th class="num">Valeur</th><th>Détails</th></tr></thead>
+      <tbody>${d.historique.slice().reverse().map((h) => `<tr><td class="nowrap">${fdt(h.quand)}</td><td>${esc(h.nom || h.par)}</td><td>${esc(h.action)}</td><td class="num nowrap">${money(h.valeur)}</td><td><small>${esc(h.details || '')}</small></td></tr>`).join('')}</tbody>
+    </table></div></div>` : ''}`;
+  },
+  mount(root) {
+    $$('[data-f]', root).forEach((el) => el.addEventListener('change', () => { this.f[el.dataset.f] = el.value; afficherPage(); }));
+    const ch = $('#choix-bon', root);
+    if (ch) ch.addEventListener('change', () => { if (ch.value) location.hash = `#/budget-stock?id=${ch.value}`; });
+    const f = $('#f-budget', root);
+    if (!f || !$('.prix-marche', f)) return;
+    const val = (x) => { const v = String(x.value || '').replace(/\s/g, '').replace(',', '.'); return v === '' ? null : Number(v); };
+    const recalculer = () => {
+      let t = 0; let lv = 0; let rs = 0; let manq = 0;
+      $$('tr[data-art]', f).forEach((tr) => {
+        const p = val($('.prix-marche', tr));
+        const ok = p !== null && Number.isFinite(p) && p >= 0;
+        $('.montant', tr).innerHTML = `<b>${ok ? nb(p * Number(tr.dataset.q)) : '—'}</b>`;
+        if (ok) { t += p * Number(tr.dataset.q); lv += p * Number(tr.dataset.l); rs += p * Number(tr.dataset.r); } else manq += 1;
+      });
+      $('#bg-total', root).textContent = money(t); $('#bg-total2', root).textContent = money(t);
+      $('#bg-livre', root).textContent = money(lv); $('#bg-reste', root).textContent = money(rs);
+      $('#bg-manq', root).textContent = manq ? `${manq} prix manquant(s)` : 'tous les prix sont saisis';
+    };
+    $$('.prix-marche', f).forEach((x) => x.addEventListener('input', recalculer));
+    const ref = $('#bg-ref', root);
+    if (ref) ref.addEventListener('click', () => { $$('.prix-marche', f).forEach((x) => { if (!x.value && x.dataset.ref) x.value = x.dataset.ref; }); recalculer(); });
+    recalculer();
+    lierFormulaire(f, async () => {
+      const prix = {};
+      $$('tr[data-art]', f).forEach((tr) => { const v = $('.prix-marche', tr).value.trim(); if (v !== '') prix[tr.dataset.art] = v; });
+      const r = await api('PUT', `/api/stock/budgets/${this.d.bon._id}`, { prix, observations: $('[name=observations]', f).value });
+      toast(r.inchange ? 'Aucun changement.' : `Budget enregistré : valeur du bon ${money(r.valeurCommande)}.`, 'ok');
+      afficherPage();
+    });
+  },
+};
+ACTIONS['cmd-budget-imprimer'] = () => docBudgetBon(PAGES['budget-stock'].d);
+ACTIONS['cmd-budget-effacer'] = () => {
+  const d = PAGES['budget-stock'].d;
+  ouvrirModale(`Effacer le budget du bon ${d.bon.numero}`, `<form id="f"><p style="margin-top:0">Les prix du marché saisis pour ce bon seront effacés (opération inscrite au journal d'audit). Le bon de commande lui-même n'est pas touché.</p>
+    <p class="form-error" hidden></p><div class="form-foot"><button type="button" class="btn" data-action="close-modal">Annuler</button><button class="btn danger" type="submit">Effacer le budget</button></div></form>`,
+  (m) => lierFormulaire($('#f', m), async () => { await api('POST', `/api/stock/budgets/${d.bon._id}/supprimer`); fermerModale(); toast('Budget effacé.', 'ok'); afficherPage(); }));
+};
+function docBudgetBon(d) {
+  const b = d.bon;
+  const html = `${entete('Budget du bon de commande', { numero: b.reference, date: b.dateBon, meta: [`Réf. interne : <b>${esc(b.numero)}</b>`, `Type : <b>${esc(b.typeNom)}</b> · ${esc(b.edition || '')}`, `Région : <b>${esc(b.regionNom)}</b>`] })}
+  <table class="dt" style="margin-top:10px"><thead><tr><th>Article</th><th>Conditionnement</th><th class="num">Quantité commandée</th><th class="num">Prix du marché</th><th class="num">Montant</th></tr></thead>
+  <tbody>${d.lignes.map((l) => `<tr><td>${esc(l.designation)}</td><td>${esc(l.conditionnement || l.unite || '')}</td><td class="num">${nq(l.commande)}</td><td class="num">${l.prix === null ? '—' : nb(l.prix)}</td><td class="num">${l.montant === null ? '—' : nb(l.montant)}</td></tr>`).join('')}</tbody>
+  <tfoot><tr class="tot"><td colspan="4">Valeur totale du bon</td><td class="num"><b>${money(d.valeurCommande)}</b></td></tr>
+  <tr><td colspan="4">dont déjà livré</td><td class="num">${money(d.valeurLivree)}</td></tr><tr><td colspan="4">dont reste à livrer</td><td class="num">${money(d.valeurReste)}</td></tr></tfoot></table>
+  ${d.prixManquants ? `<p class="note">Attention : ${d.prixManquants} article(s) sans prix ne sont pas comptés.</p>` : ''}
+  <div class="doc-h">Valeur par unité</div>
+  <table class="dt petit"><thead><tr><th>Unité</th><th class="num">Effectif</th><th class="num">Valeur</th></tr></thead>
+  <tbody>${d.unites.map((u) => `<tr><td>${esc(u.uniteNom)}</td><td class="num">${nq(u.effectif)}</td><td class="num">${nb(u.montant)}${u.incomplet ? ' *' : ''}</td></tr>`).join('')}</tbody></table>
+  <p class="note">Prix du marché saisis${d.majPar ? ` par ${esc(d.majPar)}` : ''}${d.majLe ? ` le ${fdt(d.majLe)}` : ''}${d.observations ? ` – ${esc(d.observations)}` : ''}.</p>`;
+  ouvrirDocument(`Budget ${b.reference}`, feuille(html), { fichier: `Budget_${b.numero}` });
+}
 
 /* --------------------------------------------------- Fiche d'un bon */
 PAGES['bon-commande'] = {
@@ -136,6 +271,7 @@ PAGES['bon-commande'] = {
     const cellule = (v) => (v ? `<td class="num cel-bon ${v.reste ? '' : 'solde'}"><b>${nq(v.reste)}</b><small>${nq(v.livre)} / ${nq(v.commande)}</small></td>` : '<td class="num muted">—</td>');
     return `${tete(`Bon de commande ${esc(b.numero)}`, `${esc(b.reference)} · ${esc(b.typeNom)} · ${esc(b.regionNom)} · ${esc(b.edition)}`,
       `<span class="actions"><a class="btn" href="#/bons-commande">← Liste</a><button class="btn" data-action="cmd-bon-imprimer">Imprimer</button>
+      ${b.statut !== 'annule' ? `<a class="btn" data-perm="budget.voir" href="#/budget-stock?id=${b._id}">Budget</a>` : ''}
       ${ouvert ? '<button class="btn" data-perm="stock.bons" data-action="cmd-bon-edit" data-id="' + b._id + '">Modifier</button>' : ''}
       ${ouvert ? `<button class="btn" data-perm="stock.bons" data-action="cmd-bon-statut" data-statut="cloturer">Clôturer</button>` : ''}
       ${b.statut === 'cloture' ? `<button class="btn" data-perm="stock.bons" data-action="cmd-bon-statut" data-statut="rouvrir">Rouvrir</button>` : ''}
@@ -381,7 +517,7 @@ ACTIONS['cmd-bon-edit'] = async (ds) => {
       lireGrille();
       const corps = { ...d, lignes: G.lignes.map((l) => ({ uniteId: l.uniteId, effectif: l.effectif, quantites: Object.fromEntries(Object.entries(l.quantites).filter(([a, v]) => G.cols.includes(a) && Number(v) > 0)) })) };
       const r = await api(b ? 'PUT' : 'POST', b ? `/api/stock/bons/${b._id}` : '/api/stock/bons', corps);
-      fermerModale(); toast(b ? 'Bon modifié (historique mis à jour).' : `Bon de commande ${r.numero} enregistré.`, 'ok');
+      fermerModale(); toast(b ? 'Bon modifié (historique mis à jour).' : `Bon de commande ${r.numero} enregistré.${peut('budget.saisir') ? ' Vous pouvez maintenant le budgétiser (bouton « Budget »).' : ''}`, 'ok');
       if (b) afficherPage(); else location.hash = `#/bon-commande?id=${r._id}`;
     });
   });
