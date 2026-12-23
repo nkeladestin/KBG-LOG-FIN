@@ -455,6 +455,110 @@ function createCommandes({ store, donnees, svc, broadcast }) {
     return { ...b, ...etatBon(b, livres), livraisons };
   }
 
+  /* ======================================================= Budgétisation */
+  /*
+   * Pour chaque bon de commande déjà enregistré, l'utilisateur saisit le prix du marché de chaque article :
+   * on obtient la valeur monétaire du bon (commandé, déjà livré, reste à livrer, et par unité).
+   * Les prix sont rangés à part (collection cmd_budgets, une fiche par bon) : ceux qui n'ont pas le droit
+   * de voir les budgets (gestionnaires) ne reçoivent jamais ces montants.
+   */
+  const r2 = (x) => Math.round(Number(x) * 100) / 100;
+  async function budgetsParBon() {
+    const m = new Map();
+    for (const b of await donnees.col('cmd_budgets').find({})) m.set(b.bonId, b);
+    return m;
+  }
+  /** Valeur d'un bon avec des prix donnés (prix manquant = non compté, signalé). */
+  function valoriser(b, prix) {
+    let commande = 0; let livre = 0; let reste = 0; const manquants = [];
+    for (const [a, t] of Object.entries(b.totaux)) {
+      const p = prix[a];
+      if (p === undefined || p === null) { if (t.commande > 0) manquants.push(a); continue; }
+      commande += t.commande * p; livre += t.livre * p; reste += t.reste * p;
+    }
+    return { valeurCommande: r2(commande), valeurLivree: r2(livre), valeurReste: r2(reste), prixManquants: manquants.length };
+  }
+  async function listeBudgets(f = {}) {
+    const budgets = await budgetsParBon();
+    return (await listeBons(f)).filter((b) => !f.budget || (f.budget === 'oui') === budgets.has(b._id)).map((b) => {
+      const bg = budgets.get(b._id);
+      const { totaux, ...entete } = b;
+      return { ...entete, nbArticles: Object.values(totaux).filter((t) => t.commande > 0).length, budgetise: !!bg,
+        ...(bg ? { ...valoriser(b, bg.prix || {}), budgetMajLe: bg.majLe, budgetMajPar: bg.majNom || bg.majPar } : {}) };
+    });
+  }
+  async function budgetBon(id) {
+    const b = await bon(id);
+    const bg = (await donnees.col('cmd_budgets').find({ bonId: id }))[0] || null;
+    const prix = (bg && bg.prix) || {};
+    const arts = await articles();
+    const lignes = arts.filter((a) => b.totaux[a._id] && b.totaux[a._id].commande > 0).map((a) => {
+      const t = b.totaux[a._id]; const p = prix[a._id] === undefined ? null : prix[a._id];
+      return { articleId: a._id, designation: a.designation, conditionnement: a.conditionnement, unite: a.unite, commande: t.commande, livre: t.livre, reste: t.reste,
+        prixReference: a.prixUnitaire || 0, prix: p, montant: p === null ? null : r2(t.commande * p) };
+    });
+    const unites = b.lignes.map((l) => {
+      let m = 0; let manque = false;
+      for (const [a, v] of Object.entries(l.articles)) { if (!v.commande) continue; if (prix[a] === undefined) manque = true; else m += v.commande * prix[a]; }
+      return { uniteId: l.uniteId, uniteNom: l.uniteNom, effectif: l.effectif, montant: r2(m), incomplet: manque };
+    });
+    const { lignes: _l, livraisons: _lv, historique: _h, ...entete } = b; // eslint-disable-line no-unused-vars
+    return { bon: { ...entete, nbUnites: b.lignes.length }, lignes, unites, ...valoriser(b, prix), budgetise: !!bg,
+      observations: (bg && bg.observations) || '', majLe: bg && bg.majLe, majPar: bg && (bg.majNom || bg.majPar), historique: (bg && bg.historique) || [] };
+  }
+  async function enregistrerBudget(user, id, body) {
+    exigerAgence();
+    const b = await bon(id);
+    if (b.statut === 'annule') throw new ErreurMetier('Ce bon de commande est annulé : il ne se budgétise pas.');
+    const presents = new Set(Object.entries(b.totaux).filter(([, t]) => t.commande > 0).map(([a]) => a));
+    const arts = new Map((await articles()).map((a) => [a._id, a]));
+    const entree = body && typeof body.prix === 'object' && body.prix ? body.prix : {};
+    const prix = {};
+    for (const [a, v] of Object.entries(entree)) {
+      if (v === '' || v === null || v === undefined) continue;
+      if (!presents.has(a)) throw new ErreurMetier("Un des articles n'est pas sur ce bon : rechargez la page.");
+      const x = Number(String(v).replace(/\s/g, '').replace(',', '.'));
+      if (!Number.isFinite(x) || x < 0) throw new ErreurMetier(`Prix de « ${(arts.get(a) || {}).designation || a} » : montant positif attendu.`);
+      if (x > 1e10) throw new ErreurMetier(`Prix de « ${(arts.get(a) || {}).designation || a} » trop élevé.`);
+      prix[a] = r2(x);
+    }
+    if (!Object.keys(prix).length) throw new ErreurMetier("Saisissez au moins un prix du marché.");
+    const v = valoriser(b, prix);
+    const observations = texte(body.observations, 500);
+    const r = await donnees.tx(async (ctx) => {
+      const ex = (await ctx.col('cmd_budgets').find({ bonId: id }))[0];
+      const quand = now();
+      const changes = [];
+      for (const a of new Set([...Object.keys(prix), ...Object.keys((ex && ex.prix) || {})])) {
+        const avant = ex && ex.prix ? ex.prix[a] : undefined;
+        if (avant !== prix[a]) changes.push(`${(arts.get(a) || {}).designation || a} : ${avant === undefined ? '—' : avant} → ${prix[a] === undefined ? '—' : prix[a]}`);
+      }
+      const h = { quand, par: user.identifiant, nom: user.nom, action: ex ? 'Modification des prix' : 'Budgétisation', details: changes.slice(0, 40).join(' ; '), valeur: v.valeurCommande };
+      const doc = { bonId: id, bonNumero: b.numero, prix, observations, valeurCommande: v.valeurCommande, majLe: quand, majPar: user.identifiant, majNom: user.nom };
+      if (ex) {
+        if (!changes.length && (ex.observations || '') === observations) return { ok: true, inchange: true, ...v };
+        await ctx.col('cmd_budgets').updateOne({ _id: ex._id }, { $set: { ...doc, historique: [...(ex.historique || []), h].slice(-100) } });
+      } else await ctx.col('cmd_budgets').insertOne({ ...doc, creeLe: quand, creePar: user.identifiant, historique: [h] });
+      await audit(ctx, user, ex ? 'Stock : budget du bon de commande modifié' : 'Stock : bon de commande budgétisé', b.numero,
+        `${b.reference} – valeur ${v.valeurCommande.toFixed(2)}${v.prixManquants ? ` (${v.prixManquants} prix manquant(s))` : ''}${changes.length ? ` – ${changes.slice(0, 10).join(' ; ')}` : ''}`);
+      return { ok: true, ...v };
+    });
+    notifier('cmd_budgets');
+    return r;
+  }
+  async function supprimerBudget(user, id) {
+    exigerAgence();
+    const r = await donnees.tx(async (ctx) => {
+      const ex = (await ctx.col('cmd_budgets').find({ bonId: id }))[0];
+      if (!ex) throw new ErreurMetier("Ce bon n'a pas de budget.", 404);
+      await ctx.col('cmd_budgets').deleteMany({ _id: ex._id });
+      await audit(ctx, user, 'Stock : budget du bon de commande effacé', ex.bonNumero, `valeur effacée : ${Number(ex.valeurCommande || 0).toFixed(2)}`);
+      return { ok: true };
+    });
+    notifier('cmd_budgets');
+    return r;
+  }
+
   /* ======================================================= Livraisons */
   /** Ce qu'une unité peut retirer sur un bon : reste à livrer et stock du dépôt. */
   async function preparerLivraison(bonId, uniteId) {
@@ -917,7 +1021,7 @@ function createCommandes({ store, donnees, svc, broadcast }) {
 
   return {
     initialiser, referentiel, articles, enregistrerArticle, supprimerArticle, utilisationsArticle, enregistrerRegion, enregistrerUnite, enregistrerType, supprimerType, utilisationsType,
-    creerBon, modifierBon, changerStatutBon, listeBons, bon,
+    creerBon, modifierBon, changerStatutBon, listeBons, bon, listeBudgets, budgetBon, enregistrerBudget, supprimerBudget,
     preparerLivraison, livrer, signerLivraison, annulerLivraison, listeLivraisons, livraison,
     entree, annulerEntree, ajuster, sortie, listeSorties, sortieDetail, retourPret, NATURES_SORTIE, enregistrerNature, supprimerNature, utilisationsNature, enregistrerStatut, supprimerStatut, statutSortie, listeMouvements, mouvement, situation, alertes, consolidation,
     effacerAncienStock, ANCIENNES, TYPES_MVT,

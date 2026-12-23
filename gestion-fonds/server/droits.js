@@ -28,6 +28,8 @@ const PERMISSIONS = [
   { cle: 'stock.corriger', groupe: 'Stock', libelle: "Annuler une livraison ou une entrée, ajustements d'inventaire" },
   { cle: 'stock.etats', groupe: 'Stock', libelle: 'Rapports de stock, consolidations et fiches de stock' },
   { cle: 'stock.referentiel', groupe: 'Stock', libelle: 'Gérer les régions, unités, articles et types de bons' },
+  { cle: 'budget.voir', groupe: 'Budget', libelle: 'Voir la budgétisation des bons de commande (valeur monétaire aux prix du marché)' },
+  { cle: 'budget.saisir', groupe: 'Budget', libelle: 'Budgétiser les bons de commande : saisir et modifier les prix du marché de chaque article' },
   { cle: 'donnees.modifier', groupe: 'Corrections', libelle: "Modifier des saisies déjà enregistrées (opérations, bons, livraisons, entrées, sorties…) – pouvoir de l'administrateur" },
   { cle: 'donnees.supprimer', groupe: 'Corrections', libelle: "Supprimer des saisies (elles vont dans la corbeille, d'où il peut les restaurer) – pouvoir de l'administrateur" },
   { cle: 'parametres.gerer', groupe: 'Administration', libelle: 'Modifier l\'entête et les paramètres' },
@@ -47,7 +49,7 @@ const ANCIENS_DROITS = {
 const traduireDroits = (liste) => [...new Set(liste.flatMap((p) => ANCIENS_DROITS[p] || [p]))];
 const CLES_RESPONSABLE = CLES.filter((c) => !CENTRALES.includes(c));
 /** Tout ce qui touche à l'argent (banque, caisse, états et prévisions de trésorerie) : jamais pour un gestionnaire. */
-const GROUPES_ARGENT = ['Banque', 'Caisse', 'Pilotage'];
+const GROUPES_ARGENT = ['Banque', 'Caisse', 'Pilotage', 'Budget']; // le budget des bons est de l'argent : jamais pour un gestionnaire
 const ARGENT = PERMISSIONS.filter((p) => GROUPES_ARGENT.includes(p.groupe)).map((p) => p.cle);
 const CLES_GESTIONNAIRE = CLES_RESPONSABLE.filter((c) => !ARGENT.includes(c));
 
@@ -62,7 +64,7 @@ const ROLES_DEFAUT = [
     _id: 'responsable-agence', nom: "Responsable d'agence", description: "Toutes les opérations de son agence (banque, caisse, stock), sans voir les autres agences",
     permissions: ['banque.voir', 'banque.saisir', 'banque.annuler', 'fournisseurs.gerer', 'comptes.gerer', 'caisse.voir', 'caisse.saisir', 'caisse.annuler', 'caisse.cloturer',
       'pv.voir', 'pv.saisir', 'etats.voir', 'previsions.voir', 'previsions.modifier', 'audit.voir',
-      'stock.voir', 'stock.bons', 'stock.entrees', 'stock.livrer', 'stock.sorties', 'stock.corriger', 'stock.etats', 'stock.referentiel'],
+      'stock.voir', 'stock.bons', 'stock.entrees', 'stock.livrer', 'stock.sorties', 'stock.corriger', 'stock.etats', 'stock.referentiel', 'budget.voir', 'budget.saisir'],
   },
   {
     _id: 'magasinier', nom: 'Magasinier', description: 'Entrées en stock et livraisons aux unités',
@@ -93,6 +95,7 @@ function createDroits(store) {
     if (!u || u.role === 'admin') return CLES.slice();
     if (Array.isArray(u.permissionsPerso || u.permissions)) {
       const liste = traduireDroits(u.permissionsPerso || u.permissions);
+      if (liste.includes('budget.saisir')) liste.push('budget.voir'); // saisir un budget suppose de le voir
       // Les droits d'administration centrale ne vont jamais à un compte non administrateur (même sans agence).
       return CLES.filter((c) => liste.includes(c) && !CENTRALES.includes(c) && (u.role !== 'gestionnaire' || !ARGENT.includes(c)));
     }

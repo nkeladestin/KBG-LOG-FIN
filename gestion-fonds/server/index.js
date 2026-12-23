@@ -35,7 +35,7 @@ const { dansAgence, vueAgence, migrerAgences } = require('./agences');
 const { createCommandes } = require('./commandes');
 const { createAdmin } = require('./admin');
 
-const VERSION = '2026.11.30-24'; // à chaque livraison : le PC compare avec le serveur en ligne
+const VERSION = '2026.12.23-25'; // à chaque livraison : le PC compare avec le serveur en ligne
 const PORT = Number(process.env.PORT || 3000);
 // Sur un hébergeur (Render, Railway…), le mode cloud est utilisé par défaut.
 const MODE = (process.env.DB_MODE || (process.env.RENDER || process.env.RAILWAY_ENVIRONMENT ? 'cloud' : 'double')).toLowerCase(); // double | cloud | memory
@@ -460,6 +460,11 @@ async function demarrer() {
   r('POST', '/api/stock/bons', 'stock.bons', ({ user, body }) => stock.creerBon(user, body));
   r('PUT', '/api/stock/bons/:id', 'stock.bons', ({ user, body, p }) => stock.modifierBon(user, p.id, body));
   r('POST', '/api/stock/bons/:id/statut', 'stock.bons', ({ user, body, p }) => stock.changerStatutBon(user, p.id, body));
+  // Budgétisation des bons de commande (prix du marché → valeur monétaire du bon)
+  r('GET', '/api/stock/budgets', ['budget.voir', 'budget.saisir'], ({ q }) => stock.listeBudgets(Object.fromEntries(q)));
+  r('GET', '/api/stock/budgets/:id', ['budget.voir', 'budget.saisir'], ({ p }) => stock.budgetBon(p.id));
+  r('PUT', '/api/stock/budgets/:id', 'budget.saisir', ({ user, body, p }) => stock.enregistrerBudget(user, p.id, body));
+  r('POST', '/api/stock/budgets/:id/supprimer', 'budget.saisir', ({ user, p }) => stock.supprimerBudget(user, p.id));
   r('GET', '/api/stock/bons/:id/livraison/:unite', 'stock.livrer', ({ p }) => stock.preparerLivraison(p.id, p.unite));
   r('GET', '/api/stock/livraisons', 'stock.voir', ({ q }) => stock.listeLivraisons(Object.fromEntries(q)));
   r('GET', '/api/stock/livraisons/:id', 'stock.voir', ({ p }) => stock.livraison(p.id));

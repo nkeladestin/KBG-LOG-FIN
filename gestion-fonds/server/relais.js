@@ -160,7 +160,7 @@ function creerRelaisServeur({ store, auth }) {
 
   /** Ce que le poste peut lire. */
   const droitsDe = (user) => traduireDroits(user.permissionsPerso || user.permissions || []);
-  const ARGENT_COLS = new Set(['comptes', 'operations', 'ordres', 'bons', 'clotures', 'pv', 'previsions']);
+  const ARGENT_COLS = new Set(['comptes', 'operations', 'ordres', 'bons', 'clotures', 'pv', 'previsions', 'cmd_budgets']);
   const sansArgent = (ctx) => !!(ctx.user && ctx.user.role === 'gestionnaire');
   function filtreLecture(col, agence, ctx = {}) {
     if (sansArgent(ctx) && ARGENT_COLS.has(col)) return { _id: '__aucun__' };

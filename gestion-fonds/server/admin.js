@@ -101,6 +101,7 @@ function createAdmin({ store, donnees, svc, broadcast, droits = null, verifierMd
         const r = [];
         for (const lv of await col('cmd_livraisons').find({ bonId: d._id })) r.push(['cmd_livraisons', lv]);
         for (const m of await col('cmd_mouvements').find({ bonId: d._id })) if (m.type !== 'entree') r.push(['cmd_mouvements', m]);
+        for (const bg of await col('cmd_budgets').find({ bonId: d._id })) r.push(['cmd_budgets', bg]);
         return r;
       },
     },
@@ -138,8 +139,8 @@ function createAdmin({ store, donnees, svc, broadcast, droits = null, verifierMd
   }
   const pretDe = (m) => (m.estPret !== undefined ? !!m.estPret : m.nature === 'Prêt');
   const natureDe = (m) => (m.precision ? (m.avecPrecision ? `${m.nature} : ${m.precision}` : m.precision) : m.nature);
-  const NOMS_COL = { operations: 'Opération bancaire', bons: 'Bon de caisse', ordres: 'Ordre de virement', cmd_livraisons: 'Bon de livraison', cmd_mouvements: 'Mouvement de stock', cmd_unites: 'Unité' };
-  const libDoc = (c, x) => `${NOMS_COL[c] || c} ${x.numero || x.nom || ''}`.trim();
+  const NOMS_COL = { operations: 'Opération bancaire', bons: 'Bon de caisse', ordres: 'Ordre de virement', cmd_livraisons: 'Bon de livraison', cmd_mouvements: 'Mouvement de stock', cmd_unites: 'Unité', cmd_budgets: 'Budget du bon' };
+  const libDoc = (c, x) => `${NOMS_COL[c] || c} ${x.numero || x.bonNumero || x.nom || ''}`.trim();
 
   /** Ce qui sera supprimé avec l'élément, et les avertissements (journée clôturée…). */
   async function apercu(user, t, id) {
@@ -381,7 +382,7 @@ function createAdmin({ store, donnees, svc, broadcast, droits = null, verifierMd
   const CATEGORIES = {
     tresorerie: { nom: 'Banque et caisse', detail: 'opérations bancaires, ordres de virement, bons de caisse, clôtures, PV de contrôle', cols: ['operations', 'ordres', 'bons', 'clotures', 'pv'], prefixes: ['BQ', 'OV', 'BEC', 'BSC', 'PV'], defaut: true },
     previsions: { nom: 'Prévisions de trésorerie', detail: 'montants prévus par mois', cols: ['previsions'], defaut: true },
-    stock: { nom: 'Stock', detail: 'bons de commande, livraisons, entrées, sorties hors bon, inventaires, mouvements', cols: ['cmd_bons', 'cmd_livraisons', 'cmd_mouvements'], prefixes: ['BC', 'BL', 'MV', 'BSO'], defaut: true },
+    stock: { nom: 'Stock', detail: 'bons de commande (et leurs budgets), livraisons, entrées, sorties hors bon, inventaires, mouvements', cols: ['cmd_bons', 'cmd_livraisons', 'cmd_mouvements', 'cmd_budgets'], prefixes: ['BC', 'BL', 'MV', 'BSO'], defaut: true },
     corbeille: { nom: 'Corbeille', detail: 'éléments supprimés en attente', cols: ['corbeille'], defaut: true },
     comptes: { nom: 'Comptes bancaires et fournisseurs', detail: 'fiches des comptes (soldes initiaux) et des fournisseurs', cols: ['comptes', 'fournisseurs'], defaut: false },
     referentiel: { nom: 'Régions, unités, articles, types de bons, natures et statuts de sortie', detail: 'les articles, types de bons et natures de sortie par défaut sont recréés', cols: ['cmd_regions', 'cmd_unites', 'cmd_articles', 'cmd_types', 'cmd_natures', 'cmd_statuts_sortie'], defaut: false },

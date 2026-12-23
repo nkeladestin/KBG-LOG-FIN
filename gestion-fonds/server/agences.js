@@ -15,7 +15,7 @@ const contexte = new AsyncLocalStorage();
 
 const PAR_AGENCE = new Set([
   'comptes', 'operations', 'ordres', 'bons', 'clotures', 'pv', 'previsions', 'audit',
-  'cmd_bons', 'cmd_mouvements', 'cmd_livraisons',
+  'cmd_bons', 'cmd_mouvements', 'cmd_livraisons', 'cmd_budgets',
 ]);
 const SIEGE = 'siege';
 
